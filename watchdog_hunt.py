@@ -20,9 +20,14 @@ from astroquery.mast import Catalogs
 
 
 def fetch_latest_ztf_alerts(limit: int = 5):
-    """ดึง Alert สดล่าสุดจาก ZTF / ALeRCE (วัตถุที่เพิ่งตรวจพบเมื่อไม่นานนี้)"""
+    """ดึงเฉพาะ Alert ของจริงจาก ZTF / ALeRCE (กรอง bogus ทิ้ง: คลาส SN, prob >= 0.7, ndet >= 2)"""
     url = "https://api.alerce.online/ztf/v1/objects/"
     params = {
+        "classifier": "stamp_classifier",
+        "class_name": "SN",
+        "ranking": 1,
+        "probability": 0.7,
+        "ndet": 2,
         "page_size": limit,
         "order_by": "lastmjd",
         "order_mode": "DESC",
