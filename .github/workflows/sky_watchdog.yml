@@ -1,0 +1,53 @@
+name: 24/7 Sky Planet Watchdog
+
+on:
+  schedule:
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  hunt:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install -q numpy scipy matplotlib astropy astroquery lightkurve requests
+
+      - name: Run Watchdog Hunt
+        run: |
+          python3 watchdog_hunt.py
+
+      - name: Commit alerts if detected
+        if: hashFiles('.alert_triggered') != ''
+        run: |
+          git config user.name "SkyWatchdog Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add alerts/ LATEST_ALERT.md
+          git commit -m "Automated Watchdog Alert" || true
+          git push
+
+      - name: Open GitHub Issue Alert
+        if: hashFiles('.alert_triggered') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('LATEST_ALERT.md', 'utf8');
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: '🚨 [Sky Watchdog] ตรวจพบวัตถุต้องสงสัยใหม่!',
+              body: body
+            });
