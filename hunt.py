@@ -118,13 +118,27 @@ def gpu_tile_shift_stack(frames_t: torch.Tensor, dt_hr: torch.Tensor, v_max: flo
     return best_snr, best_vx, best_vy, best_med, best_mean
 
 
-def save_candidate_plate(single_tile, stack_tile, title, out_path):
-    """วาดภาพเปรียบเทียบ 1 เฟรม vs Shift-and-Stack แบบ Dark-space คลีนๆ"""
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4.5), facecolor="#060913")
+def save_candidate_plate(single_tile, stack_tile, title, out_path, ra_deg=None, dec_deg=None):
+    """วาดภาพเปรียบเทียบ 3 ช่อง: Single Frame | Shift-and-Stack | Legacy Survey DR10"""
+    import io, requests
+    from PIL import Image as PILImage
+
+    ls_img = None
+    if ra_deg is not None and dec_deg is not None:
+        try:
+            ls_url = f"https://www.legacysurvey.org/viewer/jpeg-cutout?ra={ra_deg}&dec={dec_deg}&size=120&layer=ls-dr10&pixscale=0.262"
+            r = requests.get(ls_url, timeout=15)
+            if r.ok:
+                ls_img = PILImage.open(io.BytesIO(r.content))
+        except Exception:
+            ls_img = None
+
+    ncols = 3 if ls_img is not None else 2
+    fig, axes = plt.subplots(1, ncols, figsize=(5 * ncols, 4.5), facecolor="#060913")
     for ax, img, subtitle in zip(
-        axes,
+        axes[:2],
         [single_tile, stack_tile],
-        ["Single DECam Frame (Noise Floor)", "GPU Shift-and-Stack (Recovered)"],
+        ["Single DECam Frame (Noise)", "GPU Shift-and-Stack (Recovered)"],
     ):
         ax.set_facecolor("#060913")
         vmin, vmax = np.nanpercentile(img, [10, 99.5])
@@ -132,6 +146,14 @@ def save_candidate_plate(single_tile, stack_tile, title, out_path):
         ax.set_title(subtitle, color="#e2e8f0", fontsize=11, pad=8)
         ax.set_xticks([])
         ax.set_yticks([])
+
+    if ls_img is not None:
+        axes[2].imshow(ls_img)
+        axes[2].scatter([60], [60], s=200, facecolors="none", edgecolors="#38bdf8", linewidths=1.5)
+        axes[2].set_title("Legacy Survey DR10 (Ref)", color="#38bdf8", fontsize=11, pad=8)
+        axes[2].set_xticks([])
+        axes[2].set_yticks([])
+
     fig.suptitle(title, color="#ffffff", fontsize=13, fontweight="bold", y=0.98)
     plt.tight_layout()
     plt.savefig(out_path, dpi=150, facecolor="#060913", bbox_inches="tight")
@@ -238,6 +260,8 @@ def run_blind_hunt(
                 stack_crop,
                 f"{status} | SNR={snr:.1f} | AI={prob*100:.1f}% | v=({vx:+.1f}, {vy:+.1f}) px/hr",
                 plate_path,
+                ra_deg=ras[0],
+                dec_deg=decs[0],
             )
 
             cand = {
