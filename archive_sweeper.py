@@ -22,6 +22,7 @@ from discovery_engine import (
     estimate_teq_hz,
 )
 from exoplanet_hunter import ExoplanetHunter
+from notifier import send_alert
 
 STATE_PATH = os.path.join(BASE_DIR, "sweep_state.json")
 
@@ -183,6 +184,7 @@ def run_archive_sweep(batch_stars: int = 12, ztf_limit: int = 5):
                         f"  ↳ ภาพกราฟสำหรับตรวจด้วยตา: `alerts/{img_name}`"
                     )
                     found_alerts.append(msg)
+                    send_alert(f"🚨 Sky Planet Hunter: {star}", msg, image_path=img_path)
                     print(f"  [!!!] พบผู้ต้องสงสัยใหม่: {star} (P={p:.4f}d, SNR={snr:.1f})")
                 else:
                     print(f"  - {star}: ปกติ (SNR={snr:.1f})")

@@ -28,6 +28,9 @@ jobs:
       - name: Run Hourly Archive Sweep (15 stars/hour)
         env:
           SWEEP_BATCH: "15"
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python3 archive_sweeper.py
 

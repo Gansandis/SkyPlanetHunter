@@ -38,27 +38,57 @@ def fetch_latest_ztf_alerts(limit: int = 5):
 
 
 def check_transit_flatness(lc, p, t0, dur_d):
-    """ตรวจสอบว่านอกช่วง Transit พื้นกราฟเรียบจริงหรือไม่ (กันคลื่นจุดมืดดาวฤกษ์)"""
+    """ด่านคัดกรองระดับ NASA: SNR >= 7.0 + Flatness + Odd/Even + Secondary Eclipse Check"""
     folded = lc.fold(period=p, epoch_time=t0)
-    phase_hr = folded.time.value * 24.0
+    phase_d = folded.time.value
+    phase_hr = phase_d * 24.0
     flux = folded.flux.value
-    in_tr = np.abs(folded.time.value) <= (0.5 * dur_d)
+    in_tr = np.abs(phase_d) <= (0.5 * dur_d)
     out_flux = flux[~in_tr]
     if len(out_flux) < 20 or np.sum(in_tr) < 3:
         return False, 0.0, None
+
     depth = 1.0 - float(np.nanmedian(flux[in_tr]))
     sigma_out = float(np.nanstd(out_flux))
     snr = (depth / max(sigma_out, 1e-6)) * np.sqrt(int(np.sum(in_tr)))
+    if snr < 7.0 or depth <= 0.0003:
+        return False, snr, None
 
-    # เช็กความนิ่งของ baseline: แบ่งนอกหลุมเป็น bin ถ้ายอดคลื่นแกว่งแรงพอๆ กับความลึกหลุม -> เป็นจุดมืดดาว
+    # 1) Flatness Check (ตัดจุดมืดดาวฤกษ์/คลื่นแปรแสง)
     out_mask = ~in_tr & (np.abs(phase_hr) <= 6.0)
     if np.sum(out_mask) > 20:
         out_p95 = float(np.nanpercentile(flux[out_mask], 95))
         out_p50 = float(np.nanmedian(flux[out_mask]))
         if (out_p95 - out_p50) > 0.65 * max(depth, 1e-6):
-            return False, snr, None  # ปัดตกเพราะคลื่นดาวแปรแสง
+            return False, snr, None
 
-    return (snr >= 7.0 and depth > 0.0003), snr, folded
+    # 2) Secondary Eclipse Check (ตัดดาวคู่บังกันที่เฟส +/- 0.5*P)
+    sec_mask = np.abs(np.abs(phase_d) - 0.5 * p) <= (0.5 * dur_d)
+    if np.sum(sec_mask) >= 3:
+        sec_depth = 1.0 - float(np.nanmedian(flux[sec_mask]))
+        sec_snr = (sec_depth / max(sigma_out, 1e-6)) * np.sqrt(int(np.sum(sec_mask)))
+        if sec_depth > 0.45 * depth and sec_snr > 4.0:
+            return False, snr, None
+
+    # 3) Odd vs Even Transit Depth Check (รอบคี่กับรอบคู่ต้องลึกใกล้เคียงกัน)
+    try:
+        t0_val = float(t0.value) if hasattr(t0, "value") else float(t0)
+        t_raw = lc.time.value
+        f_raw = lc.flux.value
+        phase_raw = ((t_raw - t0_val + 0.5 * p) % p) - 0.5 * p
+        cycle = np.round((t_raw - t0_val) / p).astype(int)
+        in_raw = np.abs(phase_raw) <= (0.5 * dur_d)
+        odd_f = f_raw[in_raw & (cycle % 2 != 0)]
+        even_f = f_raw[in_raw & (cycle % 2 == 0)]
+        if len(odd_f) >= 3 and len(even_f) >= 3:
+            d_odd = 1.0 - float(np.nanmedian(odd_f))
+            d_even = 1.0 - float(np.nanmedian(even_f))
+            if abs(d_odd - d_even) > 0.55 * max(abs(d_odd), abs(d_even), 1e-6):
+                return False, snr, None
+    except Exception:
+        pass
+
+    return True, snr, folded
 
 
 def run_watchdog(max_tess_stars: int = 4, ztf_limit: int = 3):
