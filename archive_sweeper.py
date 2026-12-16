@@ -135,10 +135,13 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
             t_str = Time(float(lastmjd), format="mjd").iso[:16] if lastmjd else "N/A"
             img_name = f"ztf_{oid}_{ts}.png"
             img_path = download_legacy_cutout(float(ra), float(dec), os.path.join(alerts_dir, img_name))
+            raw_img = "https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/" + img_name
+            alerce_url = "https://alerce.online/object/" + oid
             msg = (
                 f"- **🚨 [ZTF UNCATALOGUED] `{oid}`** (`{t_str} UTC`)\n"
                 f"  ↳ พิกัด `RA={ra:.4f}, Dec={dec:.4f}` | {ident['summary']}\n"
-                f"  ↳ ภาพอ้างอิง: `alerts/{img_name}`"
+                f"  ↳ ดูภาพสด ZTF: {alerce_url}\n\n"
+                f"[{raw_img}]"
             )
             found_alerts.append(msg)
             state["total_alerts"] += 1
@@ -248,7 +251,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     msg = (
                         f"- **🚨 [NEW TESS CANDIDATE | {n_sec} Sectors] `{star}`** ({profile['star_type']}, กลุ่มดาว `{profile['constellation']}`, ห่าง `{dist_s}`)\n"
                         f"  ↳ คาบ `{p:.4f}` วัน (`SNR={snr:.1f}`) | **{ptype}** (`~{r_earth:.2f} R_earth`) | อุณหภูมิ `{teq_k:.0f} K` → **{hz}**\n"
-                        f"  ↳ ภาพกราฟสำหรับตรวจด้วยตา: `alerts/{img_name}`"
+                        f"\n[https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/{img_name}]"
                     )
                     found_alerts.append(msg)
                     send_alert(f"🪐 [TESS Candidate] {star}", msg, image_path=img_path)
