@@ -1,6 +1,7 @@
 import os
 import sys
-import inspect
+import time
+import traceback
 import numpy as np
 import torch
 import matplotlib.pyplot as plt
@@ -42,21 +43,18 @@ def hunt_solar_system(telescope, ra_deg, dec_deg, max_frames, v_max):
 
         N, H, W = frames.shape
         dt_hr = torch.tensor((mjds - mjds[0]) * 24.0, dtype=torch.float32, device=hunter.device)
-        crop = np.nan_to_num(frames, nan=0.0)
-        frames_t = torch.tensor(crop, dtype=torch.float32, device=hunter.device)
+
+        # ลบภาพนิ่ง (Static Sky Subtraction) + มาสก์ดาวสว่าง
+        static_sky = np.nanmedian(frames, axis=0)
+        diff = np.nan_to_num(frames - static_sky, nan=0.0)
+        frames_t = torch.tensor(diff, dtype=torch.float32, device=hunter.device)
 
         valid = frames_t[torch.isfinite(frames_t)]
         base_noise = float(torch.std(valid)) if valid.numel() > 0 else 1.0
         norm_factor = max(base_noise / np.sqrt(N), 1e-6)
 
-        # ลบดาวฤกษ์อยู่นิ่ง (11x11 dilation)
-        static_med = torch.median(frames_t, dim=0).values
-        star_mask = (static_med > 4.0 * base_noise).float().unsqueeze(0).unsqueeze(0)
-        star_mask = torch.nn.functional.max_pool2d(star_mask, 11, stride=1, padding=5).squeeze(0).squeeze(0) > 0
-        frames_t = frames_t.masked_fill(star_mask.unsqueeze(0), 0.0)
-
         v_lim = float(v_max)
-        v_step = max(1.0, v_lim / 15.0)
+        v_step = max(1.0, v_lim / 12.0)
         vx_grid = torch.arange(-v_lim, v_lim + 1e-5, v_step, device=hunter.device)
         vy_grid = torch.arange(-v_lim, v_lim + 1e-5, v_step, device=hunter.device)
         yy, xx = torch.meshgrid(
@@ -68,7 +66,7 @@ def hunt_solar_system(telescope, ra_deg, dec_deg, max_frames, v_max):
         best_snr, best_vx, best_vy = -1.0, 0.0, 0.0
         best_med, best_mean = None, None
         baseline_hr = float(dt_hr[-1]) if float(dt_hr[-1]) > 0 else 1.0
-        min_speed = 6.0 / baseline_hr
+        min_speed = 4.0 / baseline_hr
         margin = 20
 
         for vx in vx_grid:
@@ -114,12 +112,14 @@ def hunt_solar_system(telescope, ra_deg, dec_deg, max_frames, v_max):
         fig, ax = plt.subplots(figsize=(7, 5.5), facecolor="#060913")
         ax.set_facecolor("#060913")
         vmin, vmax = np.nanpercentile(med_np, [15, 99.6])
+        if vmin >= vmax:
+            vmax = vmin + 1e-3
         ax.imshow(med_np, cmap="gray", origin="lower", vmin=vmin, vmax=vmax)
         ax.scatter([cx], [cy], s=220, facecolors="none", edgecolors="#facc15", linewidths=1.8)
         ax.set_title(f"{cam_label}  |  {t_start} ({N} frames)", color="#f8fafc", fontsize=11, pad=10)
         ax.set_xticks([])
         ax.set_yticks([])
-        plate_path = os.path.join(BASE_DIR, "gradio_solar_plate.png")
+        plate_path = f"/tmp/solar_plate_{int(time.time()*1000)}.png"
         plt.savefig(plate_path, dpi=140, facecolor="#060913", bbox_inches="tight")
         plt.close(fig)
 
@@ -132,8 +132,8 @@ def hunt_solar_system(telescope, ra_deg, dec_deg, max_frames, v_max):
 - **ความเร็วที่ตรวจพบ:** `vx = {best_vx:+.2f}`, `vy = {best_vy:+.2f}` px/hr
 """
         return plate_path, summary
-    except Exception as e:
-        return None, f"เกิดข้อผิดพลาด:\n`{e}`"
+    except Exception:
+        return None, f"เกิดข้อผิดพลาด:\n```\n{traceback.format_exc()}\n```"
 
 
 # ==========================================
@@ -163,7 +163,7 @@ def hunt_exoplanet_ui(star_name, min_p, max_p, max_planets, r_star, t_star):
         fetched = eh.fetch_tess_lightcurve(star_name.strip())
         if isinstance(fetched, tuple):
             lc = fetched[0]
-            meta_info = f" (พบข้อมูล {fetched[1]} Sectors)" if len(fetched) > 1 else ""
+            n_sec = len(fetched[1]) if (len(fetched) > 1 and hasattr(fetched[1], "__len__")) else (fetched[1] if len(fetched) > 1 else 0); meta_info = f" (พบข้อมูล {n_sec} Sectors)" if n_sec else ""
         else:
             lc = fetched
             meta_info = ""
@@ -181,13 +181,25 @@ def hunt_exoplanet_ui(star_name, min_p, max_p, max_planets, r_star, t_star):
 
         for idx in range(n_planets):
             res = eh.search_transit_bls(work_lc, min_period=float(min_p), max_period=float(max_p))
-            p = float(res["period"])
-            t0 = float(res["t0"])
-            dur_hr = float(res["duration_hr"]) if "duration_hr" in res else float(res.get("duration", 0.05)) * 24.0
-            dur_d = dur_hr / 24.0
-            depth = float(res["depth"])
-            r_earth = np.sqrt(max(depth, 0.0)) * float(r_star) * 109.076
+            p = float(res.get("period_days", res.get("period")))
+            t0 = res.get("t0", res.get("transit_time", res.get("t0_btjd", 0.0)))
+            if "duration_hours" in res:
+                dur_hr = float(res["duration_hours"])
+            elif "duration_hr" in res:
+                dur_hr = float(res["duration_hr"])
+            elif "duration_days" in res:
+                dur_hr = float(res["duration_days"]) * 24.0
+            else:
+                dur_hr = float(res.get("duration", 0.05)) * 24.0
 
+            if "depth" in res:
+                depth = float(res["depth"])
+            elif "depth_pct" in res:
+                depth = float(res["depth_pct"]) / 100.0
+            else:
+                depth = 0.0
+
+            r_earth = np.sqrt(max(depth, 0.0)) * float(r_star) * 109.076
             a_au, teq_k, teq_c, hz = estimate_hz_status(p, r_star, t_star)
             results.append({
                 "idx": idx + 1, "period": p, "dur_hr": dur_hr,
@@ -221,19 +233,11 @@ def hunt_exoplanet_ui(star_name, min_p, max_p, max_planets, r_star, t_star):
             ax.grid(alpha=0.15, color="#475569")
 
             if idx < n_planets - 1:
-                if hasattr(eh, "mask_planet"):
-                    sig = inspect.signature(eh.mask_planet)
-                    if len(sig.parameters) >= 4:
-                        work_lc = eh.mask_planet(work_lc, p, t0, dur_d)
-                    else:
-                        work_lc = eh.mask_planet(work_lc, res)
-                else:
-                    tmask = work_lc.create_transit_mask(period=p, transit_time=t0, duration=dur_d * 1.3)
-                    work_lc = work_lc[~tmask]
+                work_lc = ExoplanetHunter.mask_planet(work_lc, res)
 
         fig.suptitle(f"NASA TESS Transit Discovery: {star_name}", color="#ffffff", fontsize=13, fontweight="bold", y=1.02)
         plt.tight_layout()
-        out_img = os.path.join(BASE_DIR, "gradio_exoplanet_plate.png")
+        out_img = f"/tmp/exoplanet_plate_{int(time.time()*1000)}.png"
         plt.savefig(out_img, dpi=140, facecolor="#060913", bbox_inches="tight")
         plt.close(fig)
 
@@ -244,8 +248,8 @@ def hunt_exoplanet_ui(star_name, min_p, max_p, max_planets, r_star, t_star):
                 f"วงโคจร `{r['a_au']:.3f} AU` | อุณหภูมิสมดุล `{r['teq_k']:.0f} K` (`{r['teq_c']:+.0f}°C`) → **{r['hz']}**"
             )
         return out_img, "\n".join(lines)
-    except Exception as e:
-        return None, f"เกิดข้อผิดพลาด:\n`{e}`"
+    except Exception:
+        return None, f"เกิดข้อผิดพลาด:\n```\n{traceback.format_exc()}\n```"
 
 
 with gr.Blocks(theme=gr.themes.Soft(primary_hue="orange", neutral_hue="slate"), title="Sky Planet Hunter") as demo:
