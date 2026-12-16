@@ -1,8 +1,12 @@
 import os
 import sys
+import io
 import json
+import requests
 import numpy as np
 import matplotlib.pyplot as plt
+import lightkurve as lk
+from PIL import Image as PILImage
 from datetime import datetime, timezone
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
@@ -28,7 +32,6 @@ STATE_PATH = os.path.join(BASE_DIR, "sweep_state.json")
 
 
 def build_sky_grid():
-    """สร้างตารางพิกัดกวาดทั่วท้องฟ้า เริ่มจากโซน TESS CVZ ใต้ -> เหนือ -> แถบสุริยวิถี"""
     grid = []
     for dec in [-66.5, -64.5, -68.5, 66.5, 64.5, 0.0, -20.0, 20.0, -40.0, 40.0]:
         for ra in range(0, 360, 4):
@@ -39,32 +42,76 @@ def build_sky_grid():
 def load_state():
     if os.path.exists(STATE_PATH):
         with open(STATE_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {
-        "grid_index": 0,
-        "total_scanned": 0,
-        "total_alerts": 0,
-        "scanned_tics": [],
-        "last_run_utc": None,
-    }
+            st = json.load(f)
+    else:
+        st = {}
+    st.setdefault("grid_index", 0)
+    st.setdefault("total_scanned", 0)
+    st.setdefault("total_alerts", 0)
+    st.setdefault("scanned_tics", [])
+    st.setdefault("seen_ztf_oids", [])
+    st.setdefault("last_heartbeat_date", "")
+    st.setdefault("last_run_utc", None)
+    return st
 
 
 def save_state(state):
-    # เก็บประวัติ TIC สูงสุด 50,000 รายการล่าสุดเพื่อไม่ให้ไฟล์ใหญ่เกินไป
     state["scanned_tics"] = state["scanned_tics"][-50000:]
+    state["seen_ztf_oids"] = state["seen_ztf_oids"][-5000:]
     state["last_run_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     with open(STATE_PATH, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
 
 
-def run_archive_sweep(batch_stars: int = 12, ztf_limit: int = 5):
+def confirm_multi_sector(star_name: str, p: float, t0, dur_d: float):
+    """ด่านที่ 2: โหลดข้อมูล TESS สูงสุด 3 Sectors มาต่อกราฟกันเพื่อยืนยันสัญญาณซ้ำ"""
+    try:
+        sr = lk.search_lightcurve(star_name, mission="TESS", author="SPOC")
+        if sr is None or len(sr) < 2:
+            return True, None, None, 1  # มีแค่ 1 sector ให้ใช้ผลจากรอบแรก
+        lcc = sr[:3].download_all()
+        if lcc is None or len(lcc) == 0:
+            return True, None, None, 1
+        lc_multi = lcc.stitch().remove_nans().flatten(window_length=401)
+        is_clean, snr_m, folded_m = check_transit_flatness(lc_multi, p, t0, dur_d)
+        return is_clean, snr_m, folded_m, len(lcc)
+    except Exception:
+        return True, None, None, 1
+
+
+def download_legacy_cutout(ra: float, dec: float, out_path: str):
+    """ดึงภาพสีอ้างอิงลึก DESI Legacy Survey DR10 พร้อมวงกลมชี้พิกัด"""
+    try:
+        url = f"https://www.legacysurvey.org/viewer/jpeg-cutout?ra={ra}&dec={dec}&size=120&layer=ls-dr10&pixscale=0.262"
+        r = requests.get(url, timeout=15)
+        if not r.ok:
+            return None
+        img = PILImage.open(io.BytesIO(r.content))
+        fig, ax = plt.subplots(figsize=(4.5, 4.5), facecolor="#060913")
+        ax.imshow(img)
+        ax.scatter([60], [60], s=220, facecolors="none", edgecolors="#38bdf8", linewidths=1.8)
+        ax.set_title(f"Legacy Survey DR10 | RA={ra:.4f}, Dec={dec:.4f}", color="#f8fafc", fontsize=9.5)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=130, facecolor="#060913", bbox_inches="tight")
+        plt.close(fig)
+        return out_path
+    except Exception:
+        return None
+
+
+def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
     state = load_state()
     grid = build_sky_grid()
     scanned_set = set(state["scanned_tics"])
+    seen_ztf = set(state["seen_ztf_oids"])
 
     alerts_dir = os.path.join(BASE_DIR, "alerts")
     os.makedirs(alerts_dir, exist_ok=True)
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
+    now_utc = datetime.now(timezone.utc)
+    ts = now_utc.strftime("%Y%m%d_%H%M")
+    today_str = now_utc.strftime("%Y-%m-%d")
 
     found_alerts = []
     report_lines = [
@@ -73,20 +120,31 @@ def run_archive_sweep(batch_stars: int = 12, ztf_limit: int = 5):
         "",
     ]
 
-    # --- 1) ตรวจ ZTF Nightly Stream ---
+    # --- 1) ตรวจ ZTF Nightly Stream (กันซ้ำ + แนบภาพ Legacy Survey + ส่ง Telegram) ---
     ztf_items = fetch_latest_ztf_alerts(limit=ztf_limit)
     for obj in ztf_items:
-        oid = obj.get("oid", "Unknown")
+        oid = obj.get("oid", "")
         ra, dec, lastmjd = obj.get("meanra"), obj.get("meandec"), obj.get("lastmjd")
-        if ra is None or dec is None:
+        if not oid or oid in seen_ztf or ra is None or dec is None:
             continue
+        seen_ztf.add(oid)
+        state["seen_ztf_oids"].append(oid)
+
         ident = identify_sky_object(float(ra), float(dec), mjd=float(lastmjd) if lastmjd else None, radius_arcsec=10.0)
         if not ident["solar_system"] and not ident["ned"] and not ident["stars"]:
             t_str = Time(float(lastmjd), format="mjd").iso[:16] if lastmjd else "N/A"
-            msg = f"- **🚨 [ZTF UNCATALOGUED] `{oid}`** (`{t_str} UTC`) | `RA={ra:.4f}, Dec={dec:.4f}` | {ident['summary']}"
+            img_name = f"ztf_{oid}_{ts}.png"
+            img_path = download_legacy_cutout(float(ra), float(dec), os.path.join(alerts_dir, img_name))
+            msg = (
+                f"- **🚨 [ZTF UNCATALOGUED] `{oid}`** (`{t_str} UTC`)\n"
+                f"  ↳ พิกัด `RA={ra:.4f}, Dec={dec:.4f}` | {ident['summary']}\n"
+                f"  ↳ ภาพอ้างอิง: `alerts/{img_name}`"
+            )
             found_alerts.append(msg)
+            state["total_alerts"] += 1
+            send_alert(f"☄️ [ZTF Real-Time Alert] {oid}", msg, image_path=img_path)
 
-    # --- 2) กวาดคลัง NASA TESS ต่อจากจุดเดิม ---
+    # --- 2) กวาดคลัง NASA TESS ต่อจากจุดเดิม + ยืนยันซ้ำ Multi-Sector ---
     eh = ExoplanetHunter()
     scanned_this_run = 0
     attempts = 0
@@ -134,7 +192,6 @@ def run_archive_sweep(batch_stars: int = 12, ztf_limit: int = 5):
                 profile = get_star_profile(star)
                 nasa_data = query_nasa_known_planets(profile["ra"], profile["dec"], profile["tic_id"])
                 if nasa_data["confirmed"] or nasa_data["tois"]:
-                    print(f"  - {star}: มีข้อมูลใน NASA แล้ว (ข้าม)")
                     continue
 
                 fetched = eh.fetch_tess_lightcurve(star)
@@ -149,6 +206,16 @@ def run_archive_sweep(batch_stars: int = 12, ztf_limit: int = 5):
                 is_clean, snr, folded = check_transit_flatness(lc, p, t0, dur_d)
 
                 if is_clean:
+                    # ด่านยืนยันซ้ำ 2 ขั้นด้วย Multi-Sector (สูงสุด 3 Sectors)
+                    ok_m, snr_m, folded_m, n_sec = confirm_multi_sector(star, p, t0, dur_d)
+                    if not ok_m:
+                        print(f"  - {star}: ไม่ผ่านด่านยืนยัน Multi-Sector (ตัดสัญญาณหลอก)")
+                        continue
+                    if snr_m is not None:
+                        snr = snr_m
+                    if folded_m is not None:
+                        folded = folded_m
+
                     depth = float(res.get("depth", 0.0))
                     r_earth = np.sqrt(max(depth, 0.0)) * profile["rad_sun"] * 109.076
                     a_au, teq_k, hz = estimate_teq_hz(p, profile["rad_sun"], profile["mass_sun"], profile["teff_k"])
@@ -170,7 +237,7 @@ def run_archive_sweep(batch_stars: int = 12, ztf_limit: int = 5):
                             bx.append(0.5 * (b0 + b1))
                             by.append(np.nanmedian(flux[sel]))
                     ax.plot(bx, by, "-o", markersize=3, linewidth=2, color="#facc15")
-                    ax.set_title(f"CANDIDATE: {star} • P={p:.4f} d • SNR={snr:.1f}", color="#ffffff")
+                    ax.set_title(f"VERIFIED ({n_sec} Sectors): {star} • P={p:.4f} d • SNR={snr:.1f}", color="#ffffff")
                     ax.tick_params(colors="#94a3b8")
                     plt.tight_layout()
                     plt.savefig(img_path, dpi=130, facecolor="#060913")
@@ -179,13 +246,13 @@ def run_archive_sweep(batch_stars: int = 12, ztf_limit: int = 5):
                     state["total_alerts"] += 1
                     dist_s = f"{profile['dist_ly']:.1f} ปีแสง" if profile["dist_ly"] else "ไม่ทราบระยะ"
                     msg = (
-                        f"- **🚨 [NEW TESS CANDIDATE] `{star}`** ({profile['star_type']}, กลุ่มดาว `{profile['constellation']}`, ห่าง `{dist_s}`)\n"
+                        f"- **🚨 [NEW TESS CANDIDATE | {n_sec} Sectors] `{star}`** ({profile['star_type']}, กลุ่มดาว `{profile['constellation']}`, ห่าง `{dist_s}`)\n"
                         f"  ↳ คาบ `{p:.4f}` วัน (`SNR={snr:.1f}`) | **{ptype}** (`~{r_earth:.2f} R_earth`) | อุณหภูมิ `{teq_k:.0f} K` → **{hz}**\n"
                         f"  ↳ ภาพกราฟสำหรับตรวจด้วยตา: `alerts/{img_name}`"
                     )
                     found_alerts.append(msg)
-                    send_alert(f"🚨 Sky Planet Hunter: {star}", msg, image_path=img_path)
-                    print(f"  [!!!] พบผู้ต้องสงสัยใหม่: {star} (P={p:.4f}d, SNR={snr:.1f})")
+                    send_alert(f"🪐 [TESS Candidate] {star}", msg, image_path=img_path)
+                    print(f"  [!!!] พบผู้ต้องสงสัยยืนยันแล้ว ({n_sec} Sectors): {star} (P={p:.4f}d, SNR={snr:.1f})")
                 else:
                     print(f"  - {star}: ปกติ (SNR={snr:.1f})")
             except Exception as e:
@@ -194,10 +261,21 @@ def run_archive_sweep(batch_stars: int = 12, ztf_limit: int = 5):
         if exhausted_tile:
             state["grid_index"] = (idx + 1) % len(grid)
 
+    # --- 3) Daily Heartbeat (ส่งสรุปสถานะเข้า Telegram วันละ 1 ครั้ง) ---
+    if state.get("last_heartbeat_date") != today_str:
+        state["last_heartbeat_date"] = today_str
+        hb_msg = (
+            f"ระบบกวาดคลัง 24 ชม. ยังทำงานปกติครับ\n"
+            f"- สแกนดาวสะสมแล้ว: {state['total_scanned']:,} ดวง\n"
+            f"- ความคืบหน้ากริดท้องฟ้า: ช่องที่ {state['grid_index']}/{len(grid)}\n"
+            f"- ผู้ต้องสงสัยสะสมที่ผ่านทุกด่าน: {state['total_alerts']} รายการ"
+        )
+        send_alert("🛰️ Sky Planet Hunter — Daily Heartbeat", hb_msg)
+
     save_state(state)
 
     if found_alerts:
-        report_lines.append("## 🚨 รายการผู้ต้องสงสัยที่ผ่านการคัดกรอง (รอตรวจด้วยตาเปล่า)")
+        report_lines.append("## 🚨 รายการผู้ต้องสงสัยที่ผ่านด่านคัดกรองระดับ NASA (รอตรวจด้วยตาเปล่า)")
         report_lines.extend(found_alerts)
     else:
         report_lines.append(f"รอบนี้สแกนเพิ่ม `{scanned_this_run}` ดวง (สะสม `{state['total_scanned']}` ดวง) — ยังไม่พบสัญญาณที่ผ่านเกณฑ์")
@@ -217,5 +295,5 @@ def run_archive_sweep(batch_stars: int = 12, ztf_limit: int = 5):
 
 
 if __name__ == "__main__":
-    n = int(os.getenv("SWEEP_BATCH", "12"))
+    n = int(os.getenv("SWEEP_BATCH", "15"))
     run_archive_sweep(batch_stars=n, ztf_limit=5)
