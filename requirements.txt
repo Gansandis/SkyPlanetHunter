@@ -1,0 +1,11 @@
+astropy>=5.0
+astroquery>=0.4.7
+pyvo>=1.5
+reproject
+sep
+scipy
+numpy
+pandas
+matplotlib
+requests
+torch
