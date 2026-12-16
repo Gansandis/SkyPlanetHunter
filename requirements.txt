@@ -1,6 +1,7 @@
 astropy>=5.0
 astroquery>=0.4.7
 pyvo>=1.5
+lightkurve>=2.4
 reproject
 sep
 scipy
