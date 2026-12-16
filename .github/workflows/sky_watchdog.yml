@@ -1,8 +1,8 @@
-name: 24/7 Sky Planet Watchdog
+name: 24/7 Sky Archive Sweeper
 
 on:
   schedule:
-    - cron: '0 */12 * * *'
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -10,7 +10,7 @@ permissions:
   issues: write
 
 jobs:
-  hunt:
+  sweep:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -25,20 +25,21 @@ jobs:
         run: |
           pip install -q numpy scipy matplotlib astropy astroquery lightkurve requests
 
-      - name: Run Watchdog Hunt
+      - name: Run Hourly Archive Sweep (15 stars/hour)
+        env:
+          SWEEP_BATCH: "15"
         run: |
-          python3 watchdog_hunt.py
+          python3 archive_sweeper.py
 
-      - name: Commit alerts if detected
-        if: hashFiles('.alert_triggered') != ''
+      - name: Save Sweep Progress & Alerts
         run: |
           git config user.name "SkyWatchdog Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add alerts/ LATEST_ALERT.md
-          git commit -m "Automated Watchdog Alert" || true
+          git add sweep_state.json LATEST_ALERT.md alerts/ || true
+          git commit -m "Hourly Archive Sweep Progress" || true
           git push
 
-      - name: Open GitHub Issue Alert
+      - name: Open GitHub Issue Alert if Candidate Found
         if: hashFiles('.alert_triggered') != ''
         uses: actions/github-script@v7
         with:
@@ -48,6 +49,6 @@ jobs:
             await github.rest.issues.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              title: '🚨 [Sky Watchdog] ตรวจพบวัตถุต้องสงสัยใหม่!',
+              title: '🚨 [Sky Archive Sweeper] ตรวจพบวัตถุต้องสงสัยใหม่รอตรวจด้วยตา!',
               body: body
             });
