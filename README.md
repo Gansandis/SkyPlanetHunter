@@ -18,6 +18,12 @@ End-to-end GPU-accelerated astronomical discovery suite for detecting **moving S
 
 <img src="./l98_59_multiplanet.png" width="100%">
 
+
+## 3. Blind Discovery & IAU MPC 80-Column Reporting (`hunt.py`, `mpc_reporter.py`)
+
+- **Automated DECam Sweep:** Runs full-frame tiled GPU Shift-and-Stack with `11x11` stationary star masking and `RealBogusNet` (`rb_model_decam.pt`) filtering, cross-matched against IMCCE SkyBoT to isolate unknown candidates.
+- **IAU Standard Output:** Generates compliant **MPC 1992 80-column** astrometric observation reports (`mpc_report.txt`) with Observatory Code `W84` (CTIO Blanco 4m) and `C51` (NEOWISE).
+
 ## Quickstart
 
     # 1) Solar System Hunter (NEOWISE / DECam)
