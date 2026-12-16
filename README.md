@@ -1,5 +1,7 @@
 # Sky Planet Hunter
 
+<a href="https://colab.research.google.com/github/Gansandis/SkyPlanetHunter/blob/main/launch_app.ipynb" target="_parent"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"/></a>
+
 End-to-end GPU-accelerated astronomical discovery suite for detecting **moving Solar System objects** (asteroids, dwarf planets, TNOs) and **exoplanet systems** from free archival space and ground telescope data (**NASA NEOWISE**, **DECam / NOIRLab**, and **NASA TESS**).
 
 ## 1. Solar System Moving Object & Orbit Pipeline (`sky_hunter.py`)

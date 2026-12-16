@@ -102,7 +102,7 @@ class SkyPlanetHunter:
                 wcs = WCS(hdul[0].header)
                 reproj, _ = reproject_interp((img, wcs), ref_wcs, shape_out=ref_data.shape)
                 crop = reproj[cy - half_size:cy + half_size, cx - half_size:cx + half_size]
-                if np.isnan(crop).mean() > 0.2:
+                if np.isnan(crop).mean() > 0.50:
                     continue
                 crop = np.nan_to_num(crop, nan=float(np.nanmedian(crop)))
                 bkg = sep.Background(np.ascontiguousarray(crop, dtype=np.float64))
@@ -113,7 +113,7 @@ class SkyPlanetHunter:
         return np.array(aligned, dtype=np.float32), np.array(mjds, dtype=np.float64), sub_wcs
 
     def fetch_decam_visit(self, ra_deg, dec_deg, bands=("r", "g", "i", "VR"), half_size=256, max_frames=8):
-        sia_url = "[https://astroarchive.noirlab.edu/api/sia/vohdu](https://astroarchive.noirlab.edu/api/sia/vohdu)"
+        sia_url = "https://astroarchive.noirlab.edu/api/sia/vohdu"
         params = {
             "POS": f"{ra_deg:.5f},{dec_deg:.5f}", "SIZE": "0.05",
             "instrument": "decam", "proc_type": "instcal", "prod_type": "image", "format": "json",
@@ -173,7 +173,7 @@ class SkyPlanetHunter:
                 crop = img_i[cy - half_size:cy + half_size, cx - half_size:cx + half_size]
             else:
                 crop, _ = reproject_interp((img_i, wcs_i), sub_wcs, shape_out=(2 * half_size, 2 * half_size))
-            if np.isnan(crop).mean() > 0.2:
+            if np.isnan(crop).mean() > 0.50:
                 continue
             crop = np.nan_to_num(crop, nan=float(np.nanmedian(crop)))
             bkg = sep.Background(np.ascontiguousarray(crop, dtype=np.float64))
