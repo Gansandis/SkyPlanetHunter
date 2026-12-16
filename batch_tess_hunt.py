@@ -12,16 +12,20 @@ if BASE_DIR not in sys.path:
 from discovery_engine import analyze_star_system
 
 
-def run_cvz_batch_hunt(ra_center: float = 90.0, dec_center: float = -66.56, radius_deg: float = 1.5, max_stars: int = 8):
+def run_cvz_batch_hunt(ra_center: float = 90.0, dec_center: float = -66.56, radius_deg: float = 0.4, max_stars: int = 5):
     """
     สแกนดาวฤกษ์สว่างในโซน TESS Continuous Viewing Zone (CVZ) ที่ดาวเทียมจ้องมองต่อเนื่องทั้งปี
-    เพื่อคัดกรองหาสัญญาณดาวเคราะห์ที่ยังไม่มีในฐานข้อมูล NASA (SNR >= 6.5)
+    กรองเฉพาะดาวสว่างและขนาดเล็กตั้งแต่ฝั่งเซิร์ฟเวอร์ MAST เพื่อความเร็วสูงสุด
     """
     print(f"กำลังค้นหาดาวฤกษ์เป้าหมายในโซน TESS CVZ (RA={ra_center}, Dec={dec_center}, r={radius_deg}°) ...")
     coord = SkyCoord(ra=ra_center * u.deg, dec=dec_center * u.deg, frame="icrs")
-    tbl = Catalogs.query_region(coord, radius=radius_deg * u.deg, catalog="Tic")
-
-    # กรองเฉพาะดาวสว่างปานกลาง-มาก (Tmag < 11.5) และขนาดเล็ก-กลาง (rad < 1.3 R_sun) เพื่อให้เห็น Transit ชัด
+    tbl = Catalogs.query_criteria(
+        coordinates=coord,
+        radius=radius_deg * u.deg,
+        catalog="Tic",
+        Tmag=[5.0, 11.5],
+        rad=[0.1, 1.3],
+    )
     targets = []
     for row in tbl:
         tmag = row["Tmag"]
