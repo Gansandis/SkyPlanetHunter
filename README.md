@@ -6,15 +6,15 @@ End-to-end GPU-accelerated astronomical discovery suite for detecting **moving S
 - **NASA NEOWISE (W1):** Blind 2-stage GPU Median Shift-and-Stack recovered Asteroid *(1284) Latvia* (`V = 15.07 mag`) with `0.91 px` accuracy, `SNR = 103`, AI `RealBogusNet` confidence **`99.7%`**, and `+1 day` 2-body Newtonian orbit prediction error of **`0.7 arcsec` (`0.2 px`)** vs. NASA JPL Horizons.
 - **DECam / NOIRLab (4m Blanco):** Recovered faint Asteroid *2019 GD160* (`V = 21.94 mag`, invisible in single frames) at `SNR = 9.9` and fine-tuned `rb_model_decam.pt` confidence **`99.39% Real`** (`0.45%` dipole, `0.80%` noise).
 
-[latvia_clean_plate.png]
+<img src="./latvia_clean_plate.png" width="100%">
 
 ## 2. Exoplanet & Multi-Planet System Hunter (`exoplanet_hunter.py`)
 - **Hot Jupiter (`WASP-18 b`):** Detected from 18,299 NASA TESS points with period `0.94109 d` (NASA truth `0.94145 d`, ~31s error).
 - **Multi-Planet Terrestrial System (`L 98-59`):** Recovered all 3 Earth-sized planets across 3 stitched TESS sectors (47,583 points) via iterative BLS + `mask_planet`: `c` (`3.6905 d`, `1.24 R_earth`), `d` (`7.4510 d`, `0.94 R_earth`), and `b` (`0.72 R_earth`, `0.045%` transit depth, caught at 2x harmonic `4.5067 d`).
 
-[wasp18_transit.png]
+<img src="./wasp18_transit.png" width="100%">
 
-[l98_59_multiplanet.png]
+<img src="./l98_59_multiplanet.png" width="100%">
 
 ## Quickstart
 
