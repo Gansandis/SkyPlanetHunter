@@ -208,7 +208,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 t0 = res["t0"]
                 dur_d = float(res.get("duration_hours", 1.5)) / 24.0
                 is_clean, snr, folded = check_transit_flatness(lc, p, t0, dur_d)
-                run_summary.append((float(snr), star, float(p), bool(is_clean), profile, folded))
+                run_summary.append((float(snr), star, float(p), bool(is_clean), profile, folded, lc, t0))
 
                 if is_clean:
                     # ด่านยืนยันซ้ำ 2 ขั้นด้วย Multi-Sector (สูงสุด 3 Sectors)
@@ -270,7 +270,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
     state["last_heartbeat_date"] = today_str
     run_summary.sort(key=lambda x: x[0], reverse=True)
     top_lines_list = []
-    for v, s, per, ok, prof, _ in run_summary[:5]:
+    for v, s, per, ok, prof, _, _, _ in run_summary[:5]:
         prof = prof or {}
         stype = prof.get("star_type") or "ดาวฤกษ์"
         const = prof.get("constellation") or "-"
@@ -281,67 +281,76 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
     top_lines = "\n".join(top_lines_list) if top_lines_list else "• ไม่มีข้อมูลดาวในรอบนี้"
 
     hourly_img = None
-    if run_summary and run_summary[0][5] is not None:
+    if run_summary:
         try:
-            bv, bs, bper, bok, bprof, bfold = run_summary[0]
-            bprof = bprof or {}
-            b_stype = bprof.get("star_type") or "Star"
-            b_const = bprof.get("constellation") or "-"
-            b_dly = bprof.get("dist_ly")
-            b_dtxt = f"{b_dly:.0f} ly" if b_dly else "N/A"
-            b_ra, b_dec = bprof.get("ra"), bprof.get("dec")
+            import re as _re
+            bv, bs, bper, bok, bprof, bfold, blc, bt0 = run_summary[0]
+            if bfold is None and blc is not None:
+                bfold = blc.fold(period=bper, epoch_time=bt0)
+            if bfold is not None:
+                bprof = bprof or {}
+                b_stype_raw = bprof.get("star_type") or "Star"
+                b_stype = _re.sub(r"[^A-Za-z0-9\-\s/]+", "", b_stype_raw).strip() or "Star"
+                b_const = bprof.get("constellation") or "-"
+                b_dly = bprof.get("dist_ly")
+                b_dtxt = f"{b_dly:.0f} ly" if b_dly else "N/A"
+                b_ra, b_dec = bprof.get("ra"), bprof.get("dec")
 
-            sky_img = None
-            if b_ra is not None and b_dec is not None:
-                try:
-                    import requests
-                    from io import BytesIO
-                    from PIL import Image
-                    ls_url = (
-                        f"https://www.legacysurvey.org/viewer/jpeg-cutout"
-                        f"?ra={b_ra:.5f}&dec={b_dec:.5f}&size=120&layer=ls-dr10&pixscale=0.262"
-                    )
-                    rr = requests.get(ls_url, timeout=10)
-                    if rr.status_code == 200 and len(rr.content) > 1500:
-                        arr = np.array(Image.open(BytesIO(rr.content)))
-                        if arr.ndim == 3 and arr.std() > 3.0:
-                            sky_img = arr
-                except Exception:
-                    sky_img = None
+                sky_img = None
+                if b_ra is not None and b_dec is not None:
+                    try:
+                        import requests
+                        from io import BytesIO
+                        from PIL import Image
+                        ls_url = (
+                            f"https://www.legacysurvey.org/viewer/jpeg-cutout"
+                            f"?ra={b_ra:.5f}&dec={b_dec:.5f}&size=120&layer=ls-dr10&pixscale=0.262"
+                        )
+                        rr = requests.get(ls_url, timeout=10)
+                        if rr.status_code == 200 and len(rr.content) > 1500:
+                            arr = np.array(Image.open(BytesIO(rr.content)))
+                            if arr.ndim == 3 and arr.std() > 3.0:
+                                sky_img = arr
+                    except Exception:
+                        sky_img = None
 
-            phase_hr = bfold.time.value * 24.0
-            flux = bfold.flux.value
-            m = np.abs(phase_hr) <= 5.0
-            bins = np.linspace(-5.0, 5.0, 32)
-            bx, by = [], []
-            for b0, b1 in zip(bins[:-1], bins[1:]):
-                sel = (phase_hr >= b0) & (phase_hr < b1)
-                if np.sum(sel) > 2:
-                    bx.append(0.5 * (b0 + b1))
-                    by.append(np.nanmedian(flux[sel]))
+                phase_hr = np.asarray(bfold.time.value, dtype=float) * 24.0
+                flux = np.asarray(bfold.flux.value, dtype=float)
+                m = np.isfinite(phase_hr) & np.isfinite(flux) & (np.abs(phase_hr) <= 5.0)
+                if np.sum(m) < 5:
+                    m = np.isfinite(phase_hr) & np.isfinite(flux)
+                p_min, p_max = float(np.min(phase_hr[m])), float(np.max(phase_hr[m]))
+                bins = np.linspace(p_min, p_max, 32)
+                bx, by = [], []
+                for b0, b1 in zip(bins[:-1], bins[1:]):
+                    sel = m & (phase_hr >= b0) & (phase_hr < b1)
+                    if np.sum(sel) > 2:
+                        bx.append(0.5 * (b0 + b1))
+                        by.append(np.nanmedian(flux[sel]))
 
-            if sky_img is not None:
-                fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4), gridspec_kw={"width_ratios": [1, 1.8]}, facecolor="#060913")
-                ax1.imshow(sky_img)
-                h_im, w_im = sky_img.shape[:2]
-                circ = plt.Circle((w_im / 2, h_im / 2), 8, color="#38bdf8", fill=False, lw=1.5)
-                ax1.add_patch(circ)
-                ax1.set_title("Sky Cutout (DR10)", color="#ffffff", fontsize=10)
-                ax1.axis("off")
-            else:
-                fig, ax2 = plt.subplots(figsize=(7.5, 4), facecolor="#060913")
+                if sky_img is not None:
+                    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4), gridspec_kw={"width_ratios": [1, 1.8]}, facecolor="#060913")
+                    ax1.imshow(sky_img)
+                    h_im, w_im = sky_img.shape[:2]
+                    circ = plt.Circle((w_im / 2, h_im / 2), 8, color="#38bdf8", fill=False, lw=1.5)
+                    ax1.add_patch(circ)
+                    ax1.set_title("Sky Cutout (DR10)", color="#ffffff", fontsize=10)
+                    ax1.axis("off")
+                else:
+                    fig, ax2 = plt.subplots(figsize=(7.5, 4), facecolor="#060913")
 
-            ax2.set_facecolor("#0b1120")
-            ax2.scatter(phase_hr[m], flux[m], s=5, alpha=0.35, color="#94a3b8")
-            ax2.plot(bx, by, "-o", markersize=3, linewidth=2, color="#facc15")
-            ax2.set_title(f"{bs} | {b_stype} ({b_const}, {b_dtxt}) | P={bper:.2f}d, SNR={bv:.1f}", color="#ffffff", fontsize=10)
-            ax2.set_xlabel("Phase (hours)", color="#94a3b8")
-            ax2.set_ylabel("Normalized Flux", color="#94a3b8")
-            ax2.tick_params(colors="#94a3b8")
-            plt.tight_layout()
-            hourly_img = "/tmp/hourly_best.png"
-            plt.savefig(hourly_img, dpi=130, facecolor="#060913")
-            plt.close(fig)
+                ax2.set_facecolor("#0b1120")
+                ax2.scatter(phase_hr[m], flux[m], s=5, alpha=0.35, color="#94a3b8")
+                if bx:
+                    ax2.plot(bx, by, "-o", markersize=3, linewidth=2, color="#facc15")
+                ax2.set_title(f"{bs} | {b_stype} ({b_const}, {b_dtxt}) | P={bper:.2f}d, SNR={bv:.1f}", color="#ffffff", fontsize=10)
+                ax2.set_xlabel("Phase (hours)", color="#94a3b8")
+                ax2.set_ylabel("Normalized Flux", color="#94a3b8")
+                ax2.tick_params(colors="#94a3b8")
+                plt.tight_layout()
+                hourly_img = "/tmp/hourly_best.png"
+                plt.savefig(hourly_img, dpi=130, facecolor="#060913")
+                plt.close(fig)
         except Exception as e_plot:
             print(f"[HourlyPlot] skip: {e_plot}")
             hourly_img = None
