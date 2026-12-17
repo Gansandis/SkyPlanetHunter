@@ -2,7 +2,7 @@ name: 24/7 Sky Archive Sweeper
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    - cron: '27 * * * *'
   workflow_dispatch:
 
 permissions:
