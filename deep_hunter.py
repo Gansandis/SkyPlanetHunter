@@ -52,12 +52,32 @@ def main():
         print(f"  -> ผลลัพธ์: {res}")
         if res.get("is_ttv_candidate") and tic not in st.get("alerted_ttv", []):
             st.setdefault("alerted_ttv", []).append(tic)
+            star_line = f"{name} ({tic})"
+            nasa_line = "คลัง NASA: ไม่สามารถเชื่อมต่อชั่วคราว"
+            try:
+                from discovery_engine import get_star_profile, check_nasa_archive
+                prof = get_star_profile(tic) or {}
+                stype = prof.get("star_type") or "ดาวฤกษ์"
+                const = prof.get("constellation") or "-"
+                d_ly = prof.get("dist_ly")
+                d_txt = f"{d_ly:.1f} ปีแสง" if d_ly else "ไม่ทราบระยะ"
+                star_line = f"{name} ({tic}) — {stype} | กลุ่มดาว {const} | ห่าง {d_txt}"
+                nasa_info = check_nasa_archive(prof.get("ra"), prof.get("dec"), prof.get("tic_id") or tic)
+                n_conf = len(nasa_info.get("confirmed", [])) if isinstance(nasa_info, dict) else 0
+                n_toi = len(nasa_info.get("toi", [])) if isinstance(nasa_info, dict) else 0
+                if n_conf > 0 or n_toi > 0:
+                    nasa_line = f"เทียบคลัง NASA: ยืนยันแล้ว {n_conf} ดวง / TOI {n_toi} รายการ"
+                else:
+                    nasa_line = "เทียบคลัง NASA: ยังไม่มีรายการยืนยันในคลัง"
+            except Exception:
+                pass
+            t_range = f"{res.get('t_first_utc', '?')} ถึง {res.get('t_last_utc', '?')} ({res.get('n_sectors', '?')} Sectors)"
             msg = (
-                f"ตรวจพบการแกว่งเวลาผ่านหน้า (TTV) อย่างมีนัยสำคัญในระบบ {name} ({tic})!\n"
-                f"- คาบวงโคจร: {res['fitted_period_d']:.5f} วัน ({res['n_transits']} รอบ)\n"
-                f"- แอมพลิจูดการคลาดเคลื่อน (O-C): ±{res['max_amp_min']:.1f} นาที\n"
-                f"- นัยสำคัญทางสถิติ: red-chi2 = {res['red_chi2']:.2f} (p = {res['p_value']:.2e})\n"
-                f"บ่งชี้แรงดึงดูดจากดาวเคราะห์เพื่อนบ้านหรือดาวเคราะห์ล่องหนในระบบนี้ครับ!"
+                f"{star_line}\n"
+                f"- ข้อมูล NASA TESS: {t_range}\n"
+                f"- {nasa_line}\n"
+                f"- คาบวงโคจรที่วัดได้: {res['fitted_period_d']:.5f} วัน ({res['n_transits']} รอบ)\n"
+                f"- แอมพลิจูด O-C: ±{res['max_amp_min']:.1f} นาที | red-chi2 = {res['red_chi2']:.2f} (p = {res['p_value']:.2e})"
             )
             send_alert(f"🌀 [TTV Gravity Alert] {name}", msg, image_path=plot_p)
     except Exception as e:

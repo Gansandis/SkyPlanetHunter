@@ -129,6 +129,10 @@ def analyze_ttv(tic_id: str, period_d: float, t0_btjd: float, dur_d: float, max_
         return {"status": "download_failed", "n_transits": 0}
     lc = lcc.stitch().remove_nans()
     t = np.asarray(lc.time.value, dtype=float)
+    from astropy.time import Time
+    t_first_utc = Time(float(np.nanmin(t)) + 2457000.0, format='jd').iso[:10]
+    t_last_utc = Time(float(np.nanmax(t)) + 2457000.0, format='jd').iso[:10]
+    n_sec_used = len(lcc)
     f = np.asarray(lc.flux.value, dtype=float)
 
     e_min = int(np.floor((np.min(t) - t0_btjd) / period_d))
@@ -221,6 +225,9 @@ def analyze_ttv(tic_id: str, period_d: float, t0_btjd: float, dur_d: float, max_
         "red_chi2": red_chi2,
         "p_value": p_val,
         "is_ttv_candidate": bool(is_ttv_candidate),
+        "t_first_utc": t_first_utc,
+        "t_last_utc": t_last_utc,
+        "n_sectors": n_sec_used,
         "plot_path": plot_path,
     }
 

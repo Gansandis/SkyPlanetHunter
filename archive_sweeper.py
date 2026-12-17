@@ -413,9 +413,29 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
     t_scanned = state["total_scanned"]
     g_idx = state["grid_index"]
     g_len = len(grid)
+    nasa_cmp_line = ""
+    if run_summary:
+        try:
+            from astropy.time import Time as _Time
+            _, _bs, _, _, _bprof, _, _blc, _ = run_summary[0]
+            _t_last = _Time(float(np.nanmax(_blc.time.value)) + 2457000.0, format="jd").iso[:10] if _blc is not None else "?"
+            _t_first = _Time(float(np.nanmin(_blc.time.value)) + 2457000.0, format="jd").iso[:10] if _blc is not None else "?"
+            _n_txt = "ยังไม่พบในคลัง NASA"
+            try:
+                _ni = check_nasa_archive((_bprof or {}).get("ra"), (_bprof or {}).get("dec"), (_bprof or {}).get("tic_id") or _bs)
+                _nc = len(_ni.get("confirmed", [])) if isinstance(_ni, dict) else 0
+                _nt = len(_ni.get("toi", [])) if isinstance(_ni, dict) else 0
+                if _nc > 0 or _nt > 0:
+                    _n_txt = f"NASA ยืนยันแล้ว {_nc} ดวง / TOI {_nt}"
+            except Exception:
+                pass
+            nasa_cmp_line = f"ข้อมูล NASA TESS ({_bs}): {_t_first} ถึง {_t_last} | {_n_txt}\n"
+        except Exception:
+            nasa_cmp_line = ""
     report_msg = (
         f"{status_line}\n"
-        f"รอบนี้ +{scanned_this_run} ดวง (สะสม {t_scanned:,} ดวง | กริด {g_idx}/{g_len})\n\n"
+        f"รอบนี้ +{scanned_this_run} ดวง (สะสม {t_scanned:,} ดวง | กริด {g_idx}/{g_len})\n"
+        f"{nasa_cmp_line}\n"
         f"ดาวเด่นสุด 5 อันดับในรอบนี้:\n{top_lines}"
     )
     send_alert("🛰️ Sky Planet Hunter — รายงานรอบสแกน", report_msg, image_path=hourly_img)
