@@ -272,6 +272,23 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     ax.legend(loc="lower right", frameon=True, facecolor="#ffffff", edgecolor="#cccccc", fontsize=8)
                     plt.tight_layout()
                     plt.savefig(img_path, dpi=160, facecolor="#ffffff")
+                    flag_tag = ''
+                    try:
+                        _b_med = None
+                        for _ln in ax.get_lines():
+                            _yd = np.asarray(_ln.get_ydata(), dtype=float)
+                            _yd = _yd[np.isfinite(_yd)]
+                            if len(_yd) >= 2 and not np.allclose(_yd, 1.0, atol=1e-6):
+                                _b_med = _yd
+                                break
+                        if _b_med is None or len(_b_med) < 3:
+                            flag_tag = '⚠️ [Data Gap?] '
+                        elif float(np.nanmedian(_b_med)) < 0.9965:
+                            flag_tag = '⚠️ [Variable / Baseline Drop?] '
+                        elif n_sec == 1 and 13.0 <= p <= 15.0:
+                            flag_tag = '⚠️ [13.7d Orbital Alias?] '
+                    except Exception:
+                        flag_tag = ''
                     plt.close(fig)
 
                     state["total_alerts"] += 1
@@ -282,8 +299,14 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                         f"\n[https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/{img_name}]"
                     )
                     found_alerts.append(msg)
-                    alert_title = f"🌟 [Eclipsing Binary] {star}" if r_earth > 25.0 else f"🪐 [TESS Candidate] {star}"
-                    send_alert(alert_title, msg, image_path=img_path)
+                    alert_title = f'{flag_tag}🌟 [Eclipsing Binary] {star}' if r_earth > 25.0 else f'{flag_tag}🪐 [TESS Candidate] {star}'
+                    tg_msg = (
+                        f'{flag_tag}🚨 [NEW TESS CANDIDATE | {n_sec} Sectors] {star}\n'
+                        f'• {profile["star_type"]} | กลุ่มดาว {profile["constellation"]} | ห่าง {dist_s}\n'
+                        f'• คาบ {p:.4f} วัน (SNR={snr:.1f}) | {ptype} (~{r_earth:.2f} R_earth)\n'
+                        f'• อุณหภูมิ {teq_k:.0f} K → {hz}'
+                    )
+                    send_alert(alert_title, tg_msg, image_path=img_path)
                     try:
                         from centroid_vetter import vet_centroid_from_tic
                         cv_path = f"/tmp/centroid_{tic_num}_{ts}.png"
@@ -339,6 +362,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 b_ra, b_dec = bprof.get("ra"), bprof.get("dec")
 
                 sky_img = None
+                sky_label = 'DESI Legacy Survey DR10'
                 if b_ra is not None and b_dec is not None:
                     try:
                         import requests
@@ -353,6 +377,18 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                             arr = np.array(Image.open(BytesIO(rr.content)))
                             if arr.ndim == 3 and arr.std() > 3.0:
                                 sky_img = arr
+                        if sky_img is None:
+                            dss_url = (
+                                    f'https://alasky.cds.unistra.fr/hips-image-services/hips2fits'
+                                    f'?hips=CDS/P/DSS2/color&width=120&height=120&fov=0.03&projection=TAN'
+                                    f'&coordsys=icrs&ra={b_ra:.5f}&dec={b_dec:.5f}&format=jpg'
+                            )
+                            rr2 = requests.get(dss_url, timeout=15)
+                            if rr2.status_code == 200 and len(rr2.content) > 1500:
+                                    arr2 = np.array(Image.open(io.BytesIO(rr2.content)))
+                                    if arr2.ndim == 3 and arr2.std() > 3.0:
+                                        sky_img = arr2
+                                        sky_label = 'DSS2 Color (All-Sky)'
                     except Exception:
                         sky_img = None
 
@@ -388,7 +424,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     h_im, w_im = sky_img.shape[:2]
                     circ = plt.Circle((w_im / 2, h_im / 2), 8, color="#ef4444", fill=False, lw=1.3)
                     ax1.add_patch(circ)
-                    ax1.set_title("DESI Legacy Survey DR10", color="#111111", fontsize=10, pad=6)
+                    ax1.set_title(sky_label, color="#111111", fontsize=10, pad=6)
                     ax1.set_xticks([])
                     ax1.set_yticks([])
                     for sp in ax1.spines.values():
