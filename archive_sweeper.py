@@ -208,7 +208,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 t0 = res["t0"]
                 dur_d = float(res.get("duration_hours", 1.5)) / 24.0
                 is_clean, snr, folded = check_transit_flatness(lc, p, t0, dur_d)
-                run_summary.append((float(snr), star, float(p), bool(is_clean)))
+                run_summary.append((float(snr), star, float(p), bool(is_clean), profile, folded))
 
                 if is_clean:
                     # ด่านยืนยันซ้ำ 2 ขั้นด้วย Multi-Sector (สูงสุด 3 Sectors)
@@ -268,22 +268,97 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
 
     # --- 3) Daily Heartbeat (ส่งสรุปสถานะเข้า Telegram วันละ 1 ครั้ง) ---
     state["last_heartbeat_date"] = today_str
-    run_summary.sort(reverse=True)
-    top_lines = "\n".join(
-        f"  • {s}: SNR={v:.1f} (คาบ {per:.2f} วัน)" + (" [ผ่านเกณฑ์!]" if ok and v >= 7.0 else " — ปกติ")
-        for v, s, per, ok in run_summary[:5]
-    ) or "  • ไม่มีข้อมูลดาวในรอบนี้"
+    run_summary.sort(key=lambda x: x[0], reverse=True)
+    top_lines_list = []
+    for v, s, per, ok, prof, _ in run_summary[:5]:
+        prof = prof or {}
+        stype = prof.get("star_type") or "ดาวฤกษ์"
+        const = prof.get("constellation") or "-"
+        d_ly = prof.get("dist_ly")
+        d_txt = f"{d_ly:.0f} ปีแสง" if d_ly else "ไม่ทราบระยะ"
+        tag = " [ผ่านเกณฑ์!]" if ok and v >= 7.0 else " — ปกติ"
+        top_lines_list.append(f"• {s} ({stype} | กลุ่มดาว {const} | {d_txt}) SNR={v:.1f}, คาบ {per:.2f} วัน{tag}")
+    top_lines = "\n".join(top_lines_list) if top_lines_list else "• ไม่มีข้อมูลดาวในรอบนี้"
+
+    hourly_img = None
+    if run_summary and run_summary[0][5] is not None:
+        try:
+            bv, bs, bper, bok, bprof, bfold = run_summary[0]
+            bprof = bprof or {}
+            b_stype = bprof.get("star_type") or "Star"
+            b_const = bprof.get("constellation") or "-"
+            b_dly = bprof.get("dist_ly")
+            b_dtxt = f"{b_dly:.0f} ly" if b_dly else "N/A"
+            b_ra, b_dec = bprof.get("ra"), bprof.get("dec")
+
+            sky_img = None
+            if b_ra is not None and b_dec is not None:
+                try:
+                    import requests
+                    from io import BytesIO
+                    from PIL import Image
+                    ls_url = (
+                        f"https://www.legacysurvey.org/viewer/jpeg-cutout"
+                        f"?ra={b_ra:.5f}&dec={b_dec:.5f}&size=120&layer=ls-dr10&pixscale=0.262"
+                    )
+                    rr = requests.get(ls_url, timeout=10)
+                    if rr.status_code == 200 and len(rr.content) > 1500:
+                        arr = np.array(Image.open(BytesIO(rr.content)))
+                        if arr.ndim == 3 and arr.std() > 3.0:
+                            sky_img = arr
+                except Exception:
+                    sky_img = None
+
+            phase_hr = bfold.time.value * 24.0
+            flux = bfold.flux.value
+            m = np.abs(phase_hr) <= 5.0
+            bins = np.linspace(-5.0, 5.0, 32)
+            bx, by = [], []
+            for b0, b1 in zip(bins[:-1], bins[1:]):
+                sel = (phase_hr >= b0) & (phase_hr < b1)
+                if np.sum(sel) > 2:
+                    bx.append(0.5 * (b0 + b1))
+                    by.append(np.nanmedian(flux[sel]))
+
+            if sky_img is not None:
+                fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4), gridspec_kw={"width_ratios": [1, 1.8]}, facecolor="#060913")
+                ax1.imshow(sky_img)
+                h_im, w_im = sky_img.shape[:2]
+                circ = plt.Circle((w_im / 2, h_im / 2), 8, color="#38bdf8", fill=False, lw=1.5)
+                ax1.add_patch(circ)
+                ax1.set_title("Sky Cutout (DR10)", color="#ffffff", fontsize=10)
+                ax1.axis("off")
+            else:
+                fig, ax2 = plt.subplots(figsize=(7.5, 4), facecolor="#060913")
+
+            ax2.set_facecolor("#0b1120")
+            ax2.scatter(phase_hr[m], flux[m], s=5, alpha=0.35, color="#94a3b8")
+            ax2.plot(bx, by, "-o", markersize=3, linewidth=2, color="#facc15")
+            ax2.set_title(f"{bs} | {b_stype} ({b_const}, {b_dtxt}) | P={bper:.2f}d, SNR={bv:.1f}", color="#ffffff", fontsize=10)
+            ax2.set_xlabel("Phase (hours)", color="#94a3b8")
+            ax2.set_ylabel("Normalized Flux", color="#94a3b8")
+            ax2.tick_params(colors="#94a3b8")
+            plt.tight_layout()
+            hourly_img = "/tmp/hourly_best.png"
+            plt.savefig(hourly_img, dpi=130, facecolor="#060913")
+            plt.close(fig)
+        except Exception as e_plot:
+            print(f"[HourlyPlot] skip: {e_plot}")
+            hourly_img = None
+
     status_line = (
         f"🚨 พบผู้ต้องสงสัยผ่านเกณฑ์ {len(found_alerts)} รายการ!"
         if found_alerts else "✅ ยังไม่พบวัตถุแปลกปลอมที่ผ่านเกณฑ์"
     )
+    t_scanned = state["total_scanned"]
+    g_idx = state["grid_index"]
+    g_len = len(grid)
     report_msg = (
         f"{status_line}\n"
-        f"- รอบนี้สแกนเพิ่ม: {scanned_this_run} ดวง (สะสม {state['total_scanned']:,} ดวง)\n"
-        f"- กริดท้องฟ้า: ช่องที่ {state['grid_index']}/{len(grid)}\n\n"
-        f"ดาวที่สัญญาณเด่นสุด 5 อันดับในรอบนี้:\n{top_lines}"
+        f"รอบนี้ +{scanned_this_run} ดวง (สะสม {t_scanned:,} ดวง | กริด {g_idx}/{g_len})\n\n"
+        f"ดาวเด่นสุด 5 อันดับในรอบนี้:\n{top_lines}"
     )
-    send_alert("🛰️ Sky Planet Hunter — รายงานรอบสแกน", report_msg)
+    send_alert("🛰️ Sky Planet Hunter — รายงานรอบสแกน", report_msg, image_path=hourly_img)
 
     save_state(state)
 
