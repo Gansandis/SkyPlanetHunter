@@ -284,6 +284,21 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     found_alerts.append(msg)
                     alert_title = f"🌟 [Eclipsing Binary] {star}" if r_earth > 25.0 else f"🪐 [TESS Candidate] {star}"
                     send_alert(alert_title, msg, image_path=img_path)
+                    try:
+                        from centroid_vetter import vet_centroid_from_tic
+                        cv_path = f"/tmp/centroid_{tic_num}_{ts}.png"
+                        t0_val = float(t0.value) if hasattr(t0, "value") else float(t0)
+                        cv = vet_centroid_from_tic(star, period_d=float(p), t0_btjd=t0_val, dur_d=float(dur_d), plot_path=cv_path)
+                        if cv.get("status") == "ok":
+                            cv_msg = (
+                                f"ผ่าพิกเซล TESS ยืนยันตำแหน่งแสงตกของ {star}\n"
+                                f"- ผลตัดสิน: {cv['verdict']}\n"
+                                f"- ระยะเยื้องจุดแสงตก (Difference Image): {cv['diff_offset_px']:.2f} px ({cv['diff_offset_arcsec']:.1f} arcsec)\n"
+                                f"- การขยับจุดศูนย์กลางแสง (Centroid Shift): {cv['shift_sigma']:.1f}σ"
+                            )
+                            send_alert(f"🔬 [Pixel Centroid Vetting] {star}", cv_msg, image_path=cv_path)
+                    except Exception as e_cv:
+                        print(f"[CentroidVetter] skip {star}: {e_cv}")
                     print(f"  [!!!] พบผู้ต้องสงสัยยืนยันแล้ว ({n_sec} Sectors): {star} (P={p:.4f}d, SNR={snr:.1f})")
                 else:
                     print(f"  - {star}: ปกติ (SNR={snr:.1f})")
