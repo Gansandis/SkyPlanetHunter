@@ -1,74 +1,87 @@
 import os
-import sys
 import json
-from datetime import datetime, timezone
-from astropy.coordinates import SkyCoord
-import astropy.units as u
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
-
 from hunt import run_blind_hunt
 from notifier import send_alert
 
-STATE_PATH = os.path.join(BASE_DIR, "decam_sweep_state.json")
+STATE_FILE = "decam_sweep_state.json"
+
+# ศูนย์กลางโซนสำรวจลึก DECam ที่มีภาพถ่ายต่อเนื่องหลายเฟรมในคืนเดียวกันจริง
+DEEP_CENTERS = [
+    ("COSMOS", 150.12, 2.21),
+    ("DES-SN-X1", 34.47, -4.93),
+    ("DES-SN-X2", 35.66, -6.41),
+    ("DES-SN-X3", 36.45, -4.60),
+    ("DES-SN-S1", 42.82, -0.25),
+    ("DES-SN-S2", 41.19, -0.99),
+    ("DES-SN-C1", 54.27, -27.11),
+    ("DES-SN-C2", 54.27, -29.09),
+    ("DEEP-Ecliptic-A", 215.50, -13.20),
+    ("DEEP-Ecliptic-B", 328.50, -12.80),
+]
 
 
-def build_ecliptic_grid():
-    """สร้างตารางพิกัดตามแนวสุริยวิถี (Ecliptic Plane) ซึ่งเป็นแหล่งรวมดาวเคราะห์น้อยและดาวเคราะห์แคระ"""
-    grid = []
-    for lat in [0.0, 2.0, -2.0]:
-        for lon in range(0, 360, 2):
-            c = SkyCoord(lon=lon * u.deg, lat=lat * u.deg, frame="geocentrictrueecliptic").icrs
-            grid.append((round(float(c.ra.deg), 4), round(float(c.dec.deg), 4)))
-    return grid
+def build_decam_deep_grid():
+    """แตกรายการช่องย่อย 3x3 รอบแต่ละโซนสำรวจลึก (รวม 90 สนามลึก)"""
+    tiles = []
+    offsets = [(-0.25, -0.25), (0.0, -0.25), (0.25, -0.25),
+               (-0.25,  0.00), (0.0,  0.00), (0.25,  0.00),
+               (-0.25,  0.25), (0.0,  0.25), (0.25,  0.25)]
+    for name, ra0, dec0 in DEEP_CENTERS:
+        for i, (dra, ddec) in enumerate(offsets, 1):
+            tiles.append((f"{name}-T{i}", round(ra0 + dra, 4), round(dec0 + ddec, 4)))
+    return tiles
 
 
-def load_decam_state():
-    if os.path.exists(STATE_PATH):
-        with open(STATE_PATH, "r", encoding="utf-8") as f:
+def load_state():
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
-    return {"grid_index": 0, "fields_scanned": 0, "unknown_found": 0, "last_run_utc": None}
+    return {"tile_index": 0, "total_fields": 0, "total_unknowns": 0}
 
 
-def save_decam_state(state):
-    state["last_run_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    with open(STATE_PATH, "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2)
+def save_state(st):
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=2, ensure_ascii=False)
 
 
-def run_decam_ecliptic_sweep(batch_fields: int = 3, max_frames: int = 6, v_max: float = 115.0):
-    """รันกวาดภาพ DECam 4m ทีละชุดบน Colab GPU โดยจำตำแหน่งล่าสุดใน decam_sweep_state.json"""
-    state = load_decam_state()
-    grid = build_ecliptic_grid()
-    out_dir = os.path.join(BASE_DIR, "hunt_results")
+def run_decam_ecliptic_sweep(batch_fields: int = 3, max_frames: int = 8, v_max: int = 12, out_dir: str = "decam_alerts"):
     os.makedirs(out_dir, exist_ok=True)
+    grid = build_decam_deep_grid()
+    st = load_state()
 
     for _ in range(batch_fields):
-        idx = state["grid_index"] % len(grid)
-        ra, dec = grid[idx]
-        print(f"\n========== [DECam Ecliptic Grid #{idx}/{len(grid)}] RA={ra}, Dec={dec} ==========")
-        cands = run_blind_hunt(
-            ra_deg=ra, dec_deg=dec, max_frames=max_frames, v_max=v_max,
-            snr_thresh=7.0, ai_thresh=0.75, out_dir=out_dir
-        )
-        state["grid_index"] = (idx + 1) % len(grid)
-        state["fields_scanned"] += 1
+        idx = st["tile_index"] % len(grid)
+        name, ra, dec = grid[idx]
+        st["tile_index"] = (idx + 1) % len(grid)
+        st["total_fields"] += 1
+        print(f"\n========== [DECam Deep #{idx}/{len(grid)}] {name} | RA={ra}, Dec={dec} ==========")
+        try:
+            cands = run_blind_hunt(
+                ra_deg=ra,
+                dec_deg=dec,
+                max_frames=max_frames,
+                v_max=v_max,
+                snr_thresh=6.0,
+                ai_thresh=0.65,
+                out_dir=out_dir,
+            )
+        except Exception as e_hunt:
+            print(f"  [SKIP] ไม่พบชุดภาพต่อเนื่องหรือเซิร์ฟเวอร์ขัดข้อง ({name}): {e_hunt}")
+            cands = []
 
-        for c in cands:
-            if "UNKNOWN" in c.get("status", ""):
-                state["unknown_found"] += 1
-                msg = (
-                    f"DECam 4m พบผู้ต้องสงสัยใหม่ `{c['desig']}` ที่ RA={c['ras'][0]:.5f}, Dec={c['decs'][0]:.5f}\n"
-                    f"SNR={c['snr']:.1f} | AI={c['ai_prob']*100:.1f}% | v=({c['vx']:+.1f}, {c['vy']:+.1f}) px/hr"
-                )
-                send_alert("☄️ [DECam Sweeper] พบวัตถุเคลื่อนที่ปริศนา!", msg, image_path=c.get("plate_path"))
+        unknowns = [c for c in (cands or []) if not c.get("known_name")]
+        st["total_unknowns"] += len(unknowns)
+        for u in unknowns:
+            msg = (
+                f"พบวัตถุเคลื่อนที่ไร้ชื่อใน SkyBoT ที่สนาม {name}!\n"
+                f"- พิกัด: RA={u.get('ra', ra):.5f}, Dec={u.get('dec', dec):.5f}\n"
+                f"- SNR={u.get('snr', 0):.1f} | AI Real={u.get('ai_prob', 0)*100:.1f}%"
+            )
+            send_alert(f"☄️ [DECam Unknown Moving Object] {name}", msg, image_path=u.get("vet_image"))
+        save_state(st)
 
-        save_decam_state(state)
-
-    print(f"\nสรุป DECam Sweeper: กวาดสะสมแล้ว {state['fields_scanned']} สนาม | พบ Unknown {state['unknown_found']} ดวง")
+    print(f"\nสรุป DECam Deep Sweeper: กวาดสะสมแล้ว {st['total_fields']} สนาม | พบ Unknown {st['total_unknowns']} ดวง")
 
 
 if __name__ == "__main__":
-    run_decam_ecliptic_sweep(batch_fields=2)
+    run_decam_ecliptic_sweep(batch_fields=10)

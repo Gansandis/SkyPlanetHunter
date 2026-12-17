@@ -123,6 +123,11 @@ class SkyPlanetHunter:
         data = resp.json()
         rows = data if isinstance(data, list) else data.get("results", data.get("data", []))
         df = pd.DataFrame(rows).dropna(subset=["url", "file_dateobs"]).copy()
+        if "ra_center" in df.columns and "dec_center" in df.columns:
+            df["ra_center"] = pd.to_numeric(df["ra_center"], errors="coerce")
+            df["dec_center"] = pd.to_numeric(df["dec_center"], errors="coerce")
+            sep_deg = np.hypot((df["ra_center"] - ra_deg) * np.cos(np.deg2rad(dec_deg)), df["dec_center"] - dec_deg)
+            df = df[sep_deg <= 0.15].copy()
 
         df["band"] = df["archive_filename"].apply(
             lambda s: m.group(1) if (m := re.search(r"_ooi_([A-Za-z0-9]+)_", str(s))) else "UNK"

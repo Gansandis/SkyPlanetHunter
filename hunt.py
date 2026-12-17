@@ -183,6 +183,14 @@ def run_blind_hunt(
         return []
 
     N, H, W = frames.shape
+    from scipy.ndimage import binary_dilation
+    static_med = np.nanmedian(frames, axis=0)
+    bg_med = float(np.nanmedian(static_med))
+    bg_mad = float(np.nanmedian(np.abs(static_med - bg_med))) * 1.4826 + 1e-6
+    static_mask = binary_dilation((static_med - bg_med) > (3.5 * bg_mad), iterations=3)
+    diff_frames = np.nan_to_num(frames - static_med[None, :, :], nan=0.0)
+    diff_frames[:, static_mask] = 0.0
+    seen_coords = []
     dt_hr = torch.tensor((mjds - mjds[0]) * 24.0, dtype=torch.float32, device=hunter.device)
     print(f"โหลดสำเร็จ {N} เฟรม (ขนาด {W}x{H}, band={band}) | ช่วงเวลา {dt_hr[-1]:.2f} ชม.")
 
@@ -200,7 +208,7 @@ def run_blind_hunt(
     print("กำลังรัน GPU Blind Shift-and-Stack + RealBogusNet ...")
     for y0 in range(0, max(1, H - tile_size + 1), 128):
         for x0 in range(0, max(1, W - tile_size + 1), 128):
-            tile = np.nan_to_num(frames[:, y0:y0 + tile_size, x0:x0 + tile_size], nan=0.0)
+            tile = diff_frames[:, y0:y0 + tile_size, x0:x0 + tile_size]
             tile_t = torch.tensor(tile, dtype=torch.float32, device=hunter.device)
 
             snr, vx, vy, med_t, mean_t = gpu_tile_shift_stack(tile_t, dt_hr, v_max=v_max, v_step=4.0)
@@ -210,7 +218,7 @@ def run_blind_hunt(
             # หาพิกัดจุดสว่างสุดในโซนกลางไทล์
             med_np = med_t.detach().cpu().numpy()
             mean_np = mean_t.detach().cpu().numpy()
-            margin = 20
+            margin = 36
             cy_loc, cx_loc = np.unravel_index(
                 np.argmax(med_np[margin:-margin, margin:-margin]),
                 (tile_size - 2 * margin, tile_size - 2 * margin),
@@ -223,6 +231,10 @@ def run_blind_hunt(
                 continue
             p_med = med_np[cy_loc - 12:cy_loc + 13, cx_loc - 12:cx_loc + 13]
             p_mean = mean_np[cy_loc - 12:cy_loc + 13, cx_loc - 12:cx_loc + 13]
+            if (vx * vx + vy * vy) ** 0.5 < 6.0:
+                continue
+            if float(np.mean(np.abs(p_med) < 1e-7)) > 0.15:
+                continue
 
             # Normalize patch
             p_med_n = (p_med - np.mean(p_med)) / (np.std(p_med) + 1e-6)
@@ -246,6 +258,9 @@ def run_blind_hunt(
                 ras.append(float(sky.ra.deg))
                 decs.append(float(sky.dec.deg))
 
+            if any(abs(ras[0] - r0) < 0.003 and abs(decs[0] - d0) < 0.003 for r0, d0 in seen_coords):
+                continue
+            seen_coords.append((ras[0], decs[0]))
             match = match_known_object(ras[0], decs[0], known_list, max_sep_arcsec=25.0)
             status = f"KNOWN ({match['name']})" if match else "UNKNOWN CANDIDATE"
             desig = f"SPH{unk_idx:03d}" if not match else f"K{unk_idx:04d}"
