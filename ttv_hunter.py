@@ -170,19 +170,45 @@ def analyze_ttv(tic_id: str, period_d: float, t0_btjd: float, dur_d: float, max_
     is_ttv_candidate = (red_chi2 >= 3.0) and (p_val < 0.001) and (max_amp_min >= 5.0)
 
     if plot_path:
-        fig, ax = plt.subplots(figsize=(8, 4), facecolor="#060913")
-        ax.set_facecolor("#0b1120")
-        ax.axhline(0.0, color="#64748b", linestyle="--", lw=1.2)
-        ax.errorbar(epochs, oc_min, yerr=err_min, fmt="o", color="#facc15", ecolor="#94a3b8", capsize=3, markersize=5)
-        ax.set_title(
-            f"TTV (O-C) Analysis: {tic_id} | P={slope:.5f}d | Amp={max_amp_min:.1f} min | red-chi2={red_chi2:.2f}",
-            color="#ffffff", fontsize=10
+        plt.rcParams.update({
+            "font.family": "serif",
+            "mathtext.fontset": "stix",
+            "axes.edgecolor": "#111111",
+            "axes.linewidth": 1.0,
+            "xtick.direction": "in",
+            "ytick.direction": "in",
+            "xtick.top": True,
+            "ytick.right": True,
+            "xtick.minor.visible": True,
+            "ytick.minor.visible": True,
+        })
+        fig, ax = plt.subplots(figsize=(7.6, 4.2), facecolor="#ffffff")
+        ax.set_facecolor("#ffffff")
+        ax.grid(True, which="major", color="#e5e7eb", linewidth=0.6)
+        ax.axhline(0.0, color="#555555", linestyle="--", linewidth=0.9, zorder=1)
+        ax.errorbar(
+            epochs, oc_min, yerr=err_min,
+            fmt="o", color="#111111", mfc="#111111", mec="#111111",
+            ecolor="#333333", elinewidth=1.0, capsize=2.5, markersize=4.8, zorder=3,
+            label="Measured TESS Transit"
         )
-        ax.set_xlabel("Transit Epoch", color="#94a3b8")
-        ax.set_ylabel("O - C (minutes)", color="#94a3b8")
-        ax.tick_params(colors="#94a3b8")
+        ax.set_title(f"{tic_id} — Transit Timing Variations (O − C)", color="#111111", fontsize=11, pad=8)
+        ax.set_xlabel("Transit Epoch", color="#111111", fontsize=10)
+        ax.set_ylabel("O − C (minutes)", color="#111111", fontsize=10)
+        ax.tick_params(colors="#111111", labelsize=9)
+        info_txt = (
+            f"$P = {slope:.5f}$ d\n"
+            f"$\\mathrm{{Amp}} = {max_amp_min:.1f}$ min\n"
+            f"$\\chi^2_\\nu = {red_chi2:.2f}$ ($N={n_tr}$)"
+        )
+        ax.text(
+            0.03, 0.95, info_txt, transform=ax.transAxes,
+            va="top", ha="left", fontsize=8.5, color="#111111",
+            bbox=dict(facecolor="#ffffff", edgecolor="#cccccc", boxstyle="square,pad=0.35")
+        )
+        ax.legend(loc="upper right", frameon=True, facecolor="#ffffff", edgecolor="#cccccc", fontsize=8.5)
         plt.tight_layout()
-        plt.savefig(plot_path, dpi=130, facecolor="#060913")
+        plt.savefig(plot_path, dpi=160, facecolor="#ffffff")
         plt.close(fig)
 
     return {

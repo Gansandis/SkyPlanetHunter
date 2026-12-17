@@ -231,9 +231,23 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     phase_hr = folded.time.value * 24.0
                     flux = folded.flux.value
                     m = np.abs(phase_hr) <= 5.0
-                    fig, ax = plt.subplots(figsize=(7, 4), facecolor="#060913")
-                    ax.set_facecolor("#0b1120")
-                    ax.scatter(phase_hr[m], flux[m], s=5, alpha=0.35, color="#94a3b8")
+                    plt.rcParams.update({
+                        "font.family": "serif",
+                        "mathtext.fontset": "stix",
+                        "axes.edgecolor": "#111111",
+                        "axes.linewidth": 1.0,
+                        "xtick.direction": "in",
+                        "ytick.direction": "in",
+                        "xtick.top": True,
+                        "ytick.right": True,
+                        "xtick.minor.visible": True,
+                        "ytick.minor.visible": True,
+                    })
+                    fig, ax = plt.subplots(figsize=(7.6, 4.2), facecolor="#ffffff")
+                    ax.set_facecolor("#ffffff")
+                    ax.grid(True, which="major", color="#e5e7eb", linewidth=0.5)
+                    ax.axhline(1.0, color="#666666", linestyle="--", linewidth=0.8)
+                    ax.scatter(phase_hr[m], flux[m], s=5, alpha=0.4, color="#9ca3af", edgecolors="none", label="TESS 2-min cadence")
                     bins = np.linspace(-5.0, 5.0, 32)
                     bx, by = [], []
                     for b0, b1 in zip(bins[:-1], bins[1:]):
@@ -241,11 +255,19 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                         if np.sum(sel) > 2:
                             bx.append(0.5 * (b0 + b1))
                             by.append(np.nanmedian(flux[sel]))
-                    ax.plot(bx, by, "-o", markersize=3, linewidth=2, color="#facc15")
-                    ax.set_title(f"VERIFIED ({n_sec} Sectors): {star} • P={p:.4f} d • SNR={snr:.1f}", color="#ffffff")
-                    ax.tick_params(colors="#94a3b8")
+                    ax.plot(bx, by, "-o", markersize=3.5, linewidth=1.4, color="#111111", mfc="#b91c1c", mec="#111111", label="Phase-binned median")
+                    ax.set_title(f"{star} — Phase-Folded TESS Light Curve ({n_sec} Sectors)", color="#111111", fontsize=11, pad=8)
+                    ax.set_xlabel("Phase (hours)", color="#111111", fontsize=10)
+                    ax.set_ylabel("Normalized Flux", color="#111111", fontsize=10)
+                    ax.tick_params(colors="#111111", labelsize=9)
+                    ax.text(
+                        0.03, 0.06, f"$P = {p:.4f}$ d  |  SNR = {snr:.1f}", transform=ax.transAxes,
+                        va="bottom", ha="left", fontsize=8.5, color="#111111",
+                        bbox=dict(facecolor="#ffffff", edgecolor="#cccccc", boxstyle="square,pad=0.3")
+                    )
+                    ax.legend(loc="lower right", frameon=True, facecolor="#ffffff", edgecolor="#cccccc", fontsize=8)
                     plt.tight_layout()
-                    plt.savefig(img_path, dpi=130, facecolor="#060913")
+                    plt.savefig(img_path, dpi=160, facecolor="#ffffff")
                     plt.close(fig)
 
                     state["total_alerts"] += 1
@@ -328,28 +350,52 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                         bx.append(0.5 * (b0 + b1))
                         by.append(np.nanmedian(flux[sel]))
 
+                plt.rcParams.update({
+                    "font.family": "serif",
+                    "mathtext.fontset": "stix",
+                    "axes.edgecolor": "#111111",
+                    "axes.linewidth": 1.0,
+                    "xtick.direction": "in",
+                    "ytick.direction": "in",
+                    "xtick.top": True,
+                    "ytick.right": True,
+                    "xtick.minor.visible": True,
+                    "ytick.minor.visible": True,
+                })
                 if sky_img is not None:
-                    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4), gridspec_kw={"width_ratios": [1, 1.8]}, facecolor="#060913")
+                    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.2, 4.2), gridspec_kw={"width_ratios": [1, 1.85]}, facecolor="#ffffff")
                     ax1.imshow(sky_img)
                     h_im, w_im = sky_img.shape[:2]
-                    circ = plt.Circle((w_im / 2, h_im / 2), 8, color="#38bdf8", fill=False, lw=1.5)
+                    circ = plt.Circle((w_im / 2, h_im / 2), 8, color="#ef4444", fill=False, lw=1.3)
                     ax1.add_patch(circ)
-                    ax1.set_title("Sky Cutout (DR10)", color="#ffffff", fontsize=10)
-                    ax1.axis("off")
+                    ax1.set_title("DESI Legacy Survey DR10", color="#111111", fontsize=10, pad=6)
+                    ax1.set_xticks([])
+                    ax1.set_yticks([])
+                    for sp in ax1.spines.values():
+                        sp.set_edgecolor("#111111")
+                        sp.set_linewidth(1.0)
                 else:
-                    fig, ax2 = plt.subplots(figsize=(7.5, 4), facecolor="#060913")
+                    fig, ax2 = plt.subplots(figsize=(7.6, 4.2), facecolor="#ffffff")
 
-                ax2.set_facecolor("#0b1120")
-                ax2.scatter(phase_hr[m], flux[m], s=5, alpha=0.35, color="#94a3b8")
+                ax2.set_facecolor("#ffffff")
+                ax2.grid(True, which="major", color="#e5e7eb", linewidth=0.5)
+                ax2.axhline(1.0, color="#666666", linestyle="--", linewidth=0.8)
+                ax2.scatter(phase_hr[m], flux[m], s=5, alpha=0.4, color="#9ca3af", edgecolors="none", label="TESS 2-min cadence")
                 if bx:
-                    ax2.plot(bx, by, "-o", markersize=3, linewidth=2, color="#facc15")
-                ax2.set_title(f"{bs} | {b_stype} ({b_const}, {b_dtxt}) | P={bper:.2f}d, SNR={bv:.1f}", color="#ffffff", fontsize=10)
-                ax2.set_xlabel("Phase (hours)", color="#94a3b8")
-                ax2.set_ylabel("Normalized Flux", color="#94a3b8")
-                ax2.tick_params(colors="#94a3b8")
+                    ax2.plot(bx, by, "-o", markersize=3.5, linewidth=1.4, color="#111111", mfc="#b91c1c", mec="#111111", label="Phase-binned median")
+                ax2.set_title(f"{bs} | {b_stype} ({b_const}, {b_dtxt})", color="#111111", fontsize=10.5, pad=6)
+                ax2.set_xlabel("Phase (hours)", color="#111111", fontsize=10)
+                ax2.set_ylabel("Normalized Flux", color="#111111", fontsize=10)
+                ax2.tick_params(colors="#111111", labelsize=9)
+                ax2.text(
+                    0.03, 0.06, f"$P = {bper:.2f}$ d  |  SNR = {bv:.1f}", transform=ax2.transAxes,
+                    va="bottom", ha="left", fontsize=8.5, color="#111111",
+                    bbox=dict(facecolor="#ffffff", edgecolor="#cccccc", boxstyle="square,pad=0.3")
+                )
+                ax2.legend(loc="lower right", frameon=True, facecolor="#ffffff", edgecolor="#cccccc", fontsize=8)
                 plt.tight_layout()
                 hourly_img = "/tmp/hourly_best.png"
-                plt.savefig(hourly_img, dpi=130, facecolor="#060913")
+                plt.savefig(hourly_img, dpi=160, facecolor="#ffffff")
                 plt.close(fig)
         except Exception as e_plot:
             print(f"[HourlyPlot] skip: {e_plot}")
