@@ -225,6 +225,10 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     r_earth = np.sqrt(max(depth, 0.0)) * profile["rad_sun"] * 109.076
                     a_au, teq_k, hz = estimate_teq_hz(p, profile["rad_sun"], profile["mass_sun"], profile["teff_k"])
                     ptype = classify_planet_type(r_earth)
+                    if r_earth > 25.0:
+                        ptype = "ดาวฤกษ์คู่กลบแสง (Eclipsing Binary)"
+                    elif r_earth > 14.0:
+                        ptype = "ดาวเคราะห์ก๊าซยักษ์ / ดาวแคระน้ำตาล (Super-Jupiter / Brown Dwarf)"
 
                     img_name = f"sweep_{tic_num}_{ts}.png"
                     img_path = os.path.join(alerts_dir, img_name)
@@ -278,7 +282,8 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                         f"\n[https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/{img_name}]"
                     )
                     found_alerts.append(msg)
-                    send_alert(f"🪐 [TESS Candidate] {star}", msg, image_path=img_path)
+                    alert_title = f"🌟 [Eclipsing Binary] {star}" if r_earth > 25.0 else f"🪐 [TESS Candidate] {star}"
+                    send_alert(alert_title, msg, image_path=img_path)
                     print(f"  [!!!] พบผู้ต้องสงสัยยืนยันแล้ว ({n_sec} Sectors): {star} (P={p:.4f}d, SNR={snr:.1f})")
                 else:
                     print(f"  - {star}: ปกติ (SNR={snr:.1f})")
