@@ -151,6 +151,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
     eh = ExoplanetHunter()
     scanned_this_run = 0
     attempts = 0
+    run_summary = []
 
     while scanned_this_run < batch_stars and attempts < 8:
         idx = state["grid_index"] % len(grid)
@@ -207,6 +208,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 t0 = res["t0"]
                 dur_d = float(res.get("duration_hours", 1.5)) / 24.0
                 is_clean, snr, folded = check_transit_flatness(lc, p, t0, dur_d)
+                run_summary.append((float(snr), star, float(p), bool(is_clean)))
 
                 if is_clean:
                     # ด่านยืนยันซ้ำ 2 ขั้นด้วย Multi-Sector (สูงสุด 3 Sectors)
@@ -265,15 +267,23 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
             state["grid_index"] = (idx + 1) % len(grid)
 
     # --- 3) Daily Heartbeat (ส่งสรุปสถานะเข้า Telegram วันละ 1 ครั้ง) ---
-    if state.get("last_heartbeat_date") != today_str:
-        state["last_heartbeat_date"] = today_str
-        hb_msg = (
-            f"ระบบกวาดคลัง 24 ชม. ยังทำงานปกติครับ\n"
-            f"- สแกนดาวสะสมแล้ว: {state['total_scanned']:,} ดวง\n"
-            f"- ความคืบหน้ากริดท้องฟ้า: ช่องที่ {state['grid_index']}/{len(grid)}\n"
-            f"- ผู้ต้องสงสัยสะสมที่ผ่านทุกด่าน: {state['total_alerts']} รายการ"
-        )
-        send_alert("🛰️ Sky Planet Hunter — Daily Heartbeat", hb_msg)
+    state["last_heartbeat_date"] = today_str
+    run_summary.sort(reverse=True)
+    top_lines = "\n".join(
+        f"  • {s}: SNR={v:.1f} (คาบ {per:.2f} วัน)" + (" [ผ่านเกณฑ์!]" if ok and v >= 7.0 else " — ปกติ")
+        for v, s, per, ok in run_summary[:5]
+    ) or "  • ไม่มีข้อมูลดาวในรอบนี้"
+    status_line = (
+        f"🚨 พบผู้ต้องสงสัยผ่านเกณฑ์ {len(found_alerts)} รายการ!"
+        if found_alerts else "✅ ยังไม่พบวัตถุแปลกปลอมที่ผ่านเกณฑ์"
+    )
+    report_msg = (
+        f"{status_line}\n"
+        f"- รอบนี้สแกนเพิ่ม: {scanned_this_run} ดวง (สะสม {state['total_scanned']:,} ดวง)\n"
+        f"- กริดท้องฟ้า: ช่องที่ {state['grid_index']}/{len(grid)}\n\n"
+        f"ดาวที่สัญญาณเด่นสุด 5 อันดับในรอบนี้:\n{top_lines}"
+    )
+    send_alert("🛰️ Sky Planet Hunter — รายงานรอบสแกน", report_msg)
 
     save_state(state)
 
