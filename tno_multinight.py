@@ -181,7 +181,16 @@ def link_multinight_tno(
     for i in range(N):
         d = np.ascontiguousarray(diff_imgs[i], dtype=np.float64)
         rms = float(np.nanmedian(np.abs(d - np.nanmedian(d)))) * 1.4826 + 1e-6
-        objs = sep.extract(d, thresh=snr_thresh, err=rms, minarea=4)
+        d = d - float(np.nanmedian(d))
+        if float(np.mean(d > snr_thresh * rms)) > 0.02:
+            cat_per_night.append([])
+            continue
+        sep.set_sub_object_limit(8192)
+        try:
+            objs = sep.extract(d, thresh=snr_thresh, err=rms, minarea=4, deblend_nthresh=16, deblend_cont=0.05)
+        except Exception:
+            cat_per_night.append([])
+            continue
         pts = []
         for o in objs:
             x, y = float(o["x"]), float(o["y"])
@@ -189,6 +198,15 @@ def link_multinight_tno(
                 continue
             elong = float(o["a"]) / max(float(o["b"]), 1e-3)
             if elong > 1.65 or o['npix'] > 90:
+                continue
+            # Ring Check: ดาวจริงต้องไม่มีหางรังสีคอสมิกสว่างล้นออกมาในวง 5-12 px
+            ix, iy = int(round(x)), int(round(y))
+            sub = d[max(0, iy-12):min(H, iy+13), max(0, ix-12):min(W, ix+13)]
+            sy_g, sx_g = np.ogrid[:sub.shape[0], :sub.shape[1]]
+            cy_s, cx_s = iy - max(0, iy-12), ix - max(0, ix-12)
+            rr2 = (sy_g - cy_s)**2 + (sx_g - cx_s)**2
+            ring = sub[(rr2 >= 25) & (rr2 <= 144)]
+            if ring.size > 0 and int(np.sum(ring > 4.0 * rms)) >= 4:
                 continue
             pts.append({"night": i, "mjd": float(night_mjds[i]), "x": x, "y": y, "flux": float(o["flux"]), "snr": float(o["peak"] / rms)})
         cat_per_night.append(pts)
