@@ -225,7 +225,37 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                             _p_img = f'/tmp/anom_{star.replace(" ", "_")}.png'
                             _win = np.abs(_t_arr - _a.peak_time) <= 0.6
                             if np.sum(_win) >= 5:
-                                _fig, _ax = plt.subplots(figsize=(6.4, 3.2), facecolor='#ffffff')
+                                _sky, _lbl = None, 'DESI Legacy Survey DR10'
+                                _ara, _adec = (profile or {}).get('ra'), (profile or {}).get('dec')
+                                if _ara is not None and _adec is not None:
+                                    from io import BytesIO
+                                    from PIL import Image
+                                    import requests as _req
+                                    try:
+                                        _r1 = _req.get(f'https://www.legacysurvey.org/viewer/jpeg-cutout?ra={_ara:.5f}&dec={_adec:.5f}&size=120&layer=ls-dr10&pixscale=0.262', timeout=15)
+                                        if _r1.status_code == 200 and len(_r1.content) > 1500:
+                                            _a1 = np.array(Image.open(BytesIO(_r1.content)))
+                                            if _a1.ndim == 3 and _a1.std() > 3.0:
+                                                _sky = _a1
+                                    except Exception:
+                                        pass
+                                    if _sky is None:
+                                        try:
+                                            _r2 = _req.get(f'https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DSS2/color&width=120&height=120&fov=0.03&projection=TAN&coordsys=icrs&ra={_ara:.5f}&dec={_adec:.5f}&format=jpg', timeout=20)
+                                            if _r2.status_code == 200 and len(_r2.content) > 1500:
+                                                _a2 = np.array(Image.open(BytesIO(_r2.content)))
+                                                if _a2.ndim == 3 and _a2.std() > 3.0:
+                                                    _sky, _lbl = _a2, 'DSS2 Color (All-Sky)'
+                                        except Exception:
+                                            pass
+                                if _sky is not None:
+                                    _fig, (_ax0, _ax) = plt.subplots(1, 2, figsize=(9.2, 3.3), gridspec_kw={'width_ratios': [1, 2.1]}, facecolor='#ffffff')
+                                    _ax0.imshow(_sky)
+                                    _ax0.scatter([60], [60], s=220, facecolors='none', edgecolors='#dc2626', linewidths=1.5)
+                                    _ax0.set_title(_lbl, fontsize=8.5)
+                                    _ax0.set_xticks([]); _ax0.set_yticks([])
+                                else:
+                                    _fig, _ax = plt.subplots(figsize=(6.4, 3.2), facecolor='#ffffff')
                                 _ax.plot(_t_arr[_win] - _a.peak_time, _f_arr[_win], color='#111111', lw=1.0)
                                 _ax.axvline(0, color='#dc2626', ls='--', lw=0.9, alpha=0.8)
                                 _ax.set_xlabel('Time from peak (days)')
