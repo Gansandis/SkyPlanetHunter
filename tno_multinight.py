@@ -98,7 +98,7 @@ def fetch_multinight_decam(
     # ดาวน์โหลดคืนละสูงสุด 2 เฟรมมาทำ Median ประจำคืน (ฆ่ารังสีคอสมิก)
     tasks = []
     for nid in best_cluster:
-        ndf = df[(df["band"] == best_band) & (df["night_id"] == nid)].head(2)
+        ndf = df[(df["band"] == best_band) & (df["night_id"] == nid)].head(3)
         for _, row in ndf.iterrows():
             tasks.append((nid, row["url"], float(row["mjd"])))
 
@@ -146,7 +146,9 @@ def fetch_multinight_decam(
         group = [x for x in aligned_raw if x[0] == nid]
         if not group:
             continue
-        night_imgs.append(np.median([x[1] for x in group], axis=0).astype(np.float32))
+        arrs = [x[1] for x in group]
+        comb = np.minimum(arrs[0], arrs[1]) if len(arrs) == 2 else np.median(arrs, axis=0)
+        night_imgs.append(comb.astype(np.float32))
         night_mjds.append(float(np.mean([x[2] for x in group])))
 
     if len(night_imgs) < min_nights:
@@ -186,7 +188,7 @@ def link_multinight_tno(
             if x < 20 or x > W - 20 or y < 20 or y > H - 20:
                 continue
             elong = float(o["a"]) / max(float(o["b"]), 1e-3)
-            if elong > 2.5:
+            if elong > 1.65 or o['npix'] > 90:
                 continue
             pts.append({"night": i, "mjd": float(night_mjds[i]), "x": x, "y": y, "flux": float(o["flux"]), "snr": float(o["peak"] / rms)})
         cat_per_night.append(pts)
