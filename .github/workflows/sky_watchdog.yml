@@ -9,9 +9,15 @@ permissions:
   contents: write
   issues: write
 
+
+concurrency:
+  group: sky-watchdog-singleton
+  cancel-in-progress: false
+
 jobs:
   sweep:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
