@@ -364,33 +364,39 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 sky_img = None
                 sky_label = 'DESI Legacy Survey DR10'
                 if b_ra is not None and b_dec is not None:
+                    from io import BytesIO
+                    from PIL import Image
+                    import requests
+                    # 1) พยายามดึง DESI Legacy Survey DR10 ก่อน
                     try:
-                        import requests
-                        from io import BytesIO
-                        from PIL import Image
                         ls_url = (
                             f"https://www.legacysurvey.org/viewer/jpeg-cutout"
                             f"?ra={b_ra:.5f}&dec={b_dec:.5f}&size=120&layer=ls-dr10&pixscale=0.262"
                         )
-                        rr = requests.get(ls_url, timeout=10)
+                        rr = requests.get(ls_url, timeout=15)
                         if rr.status_code == 200 and len(rr.content) > 1500:
                             arr = np.array(Image.open(BytesIO(rr.content)))
                             if arr.ndim == 3 and arr.std() > 3.0:
                                 sky_img = arr
-                        if sky_img is None:
+                                sky_label = 'DESI Legacy Survey DR10'
+                    except Exception as e_dr10:
+                        print(f"  [cutout] DR10 fail ({e_dr10}) -> fallback DSS2")
+                    # 2) แยก try/except อิสระ: ถ้า DR10 ไม่มี/ล่ม/timeout ให้ดึง DSS2 Color เสมอ
+                    if sky_img is None:
+                        try:
                             dss_url = (
-                                    f'https://alasky.cds.unistra.fr/hips-image-services/hips2fits'
-                                    f'?hips=CDS/P/DSS2/color&width=120&height=120&fov=0.03&projection=TAN'
-                                    f'&coordsys=icrs&ra={b_ra:.5f}&dec={b_dec:.5f}&format=jpg'
+                                f"https://alasky.cds.unistra.fr/hips-image-services/hips2fits"
+                                f"?hips=CDS/P/DSS2/color&width=120&height=120&fov=0.03&projection=TAN"
+                                f"&coordsys=icrs&ra={b_ra:.5f}&dec={b_dec:.5f}&format=jpg"
                             )
-                            rr2 = requests.get(dss_url, timeout=15)
+                            rr2 = requests.get(dss_url, timeout=20)
                             if rr2.status_code == 200 and len(rr2.content) > 1500:
-                                    arr2 = np.array(Image.open(io.BytesIO(rr2.content)))
-                                    if arr2.ndim == 3 and arr2.std() > 3.0:
-                                        sky_img = arr2
-                                        sky_label = 'DSS2 Color (All-Sky)'
-                    except Exception:
-                        sky_img = None
+                                arr2 = np.array(Image.open(BytesIO(rr2.content)))
+                                if arr2.ndim == 3 and arr2.std() > 3.0:
+                                    sky_img = arr2
+                                    sky_label = 'DSS2 Color (All-Sky)'
+                        except Exception as e_dss:
+                            print(f"  [cutout] DSS2 fail ({e_dss})")
 
                 phase_hr = np.asarray(bfold.time.value, dtype=float) * 24.0
                 flux = np.asarray(bfold.flux.value, dtype=float)
