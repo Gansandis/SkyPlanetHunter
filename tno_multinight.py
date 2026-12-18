@@ -283,9 +283,19 @@ def link_multinight_tno(
     return dedup, diff_imgs
 
 
-def render_tno_motion_proof(diff_imgs, night_mjds, track, png_path, gif_path, crop_r=30):
-    """สร้างภาพ 4 ช่องสไตล์ ApJ (แสดงเส้นทางวิ่ง + ลูกศร) และภาพเคลื่อนไหว Blink GIF"""
+def render_tno_motion_proof(diff_imgs, night_mjds, track, png_path, gif_path, crop_r=30, skybot_text=""):
+    """สร้างภาพ ApJ แสดงครบทุกคืน (วงแดง=เชื่อมติด, วงน้ำเงินประ=คืนที่ไม่ได้เชื่อม) + Motion Track + Blink GIF"""
     pts = track["points"]
+    linked_map = {p["night"]: p for p in pts}
+    n_total, H, W = diff_imgs.shape
+    t0_mjd = float(night_mjds[0])
+    p_ref = pts[0]
+    vx, vy = float(track["vx_px_hr"]), float(track["vy_px_hr"])
+
+    def _pred_xy(ni):
+        dt_hr = (float(night_mjds[ni]) - float(p_ref["mjd"])) * 24.0
+        return float(p_ref["x"]) + vx * dt_hr, float(p_ref["y"]) + vy * dt_hr
+
     plt.rcParams.update({
         "font.family": "serif",
         "mathtext.fontset": "stix",
@@ -293,74 +303,94 @@ def render_tno_motion_proof(diff_imgs, night_mjds, track, png_path, gif_path, cr
         "axes.linewidth": 1.0,
     })
 
-    # 1) ภาพ 4 ช่อง: คืน 1 | คืน 2 | คืน 3 | แผนที่เส้นทางวิ่งรวม
-    fig, axes = plt.subplots(1, 4, figsize=(13.5, 3.4), facecolor="#ffffff")
-    H, W = diff_imgs.shape[1], diff_imgs.shape[2]
+    ncols = n_total + 1
+    fig, axes = plt.subplots(1, ncols, figsize=(3.1 * ncols, 3.4), facecolor="#ffffff")
+    if ncols == 1:
+        axes = [axes]
 
-    for idx in range(3):
-        ax = axes[idx]
-        p = pts[min(idx, len(pts) - 1)]
-        img = diff_imgs[p["night"]]
-        cx, cy = int(round(p["x"])), int(round(p["y"]))
-        y0, y1 = max(0, cy - crop_r), min(H, cy + crop_r)
-        x0, x1 = max(0, cx - crop_r), min(W, cx + crop_r)
-        patch = img[y0:y1, x0:x1]
-        v_lo, v_hi = np.percentile(patch, 5), np.percentile(patch, 99.5)
-        ax.imshow(patch, origin="lower", cmap="gray_r", vmin=v_lo, vmax=max(v_hi, v_lo + 1e-3))
-        ax.scatter([cx - x0], [cy - y0], s=260, facecolors="none", edgecolors="#dc2626", linewidths=1.6)
-        dt_d = p["mjd"] - pts[0]["mjd"]
-        ax.set_title(f"Night {idx+1} (+{dt_d:.1f} d)\nSNR={p['snr']:.1f}", fontsize=9.5, color="#111111")
+    for ni in range(n_total):
+        ax = axes[ni]
+        is_linked = ni in linked_map
+        if is_linked:
+            px, py = float(linked_map[ni]["x"]), float(linked_map[ni]["y"])
+            tag = f"LINKED | SNR={linked_map[ni]['snr']:.1f}"
+            ec, ls = "#dc2626", "-"
+        else:
+            px, py = _pred_xy(ni)
+            tag = "UNLINKED (check)"
+            ec, ls = "#2563eb", "--"
+
+        cx, cy = int(round(px)), int(round(py))
+        dt_d = float(night_mjds[ni]) - t0_mjd
+        if 0 <= cx < W and 0 <= cy < H:
+            y0, y1 = max(0, cy - crop_r), min(H, cy + crop_r)
+            x0, x1 = max(0, cx - crop_r), min(W, cx + crop_r)
+            patch = diff_imgs[ni, y0:y1, x0:x1]
+            fin = patch[np.isfinite(patch)]
+            if fin.size > 0:
+                v_lo, v_hi = np.percentile(fin, 5), np.percentile(fin, 99.5)
+                ax.imshow(patch, origin="lower", cmap="gray_r", vmin=v_lo, vmax=max(v_hi, v_lo + 1e-3))
+                ax.scatter([cx - x0], [cy - y0], s=260, facecolors="none", edgecolors=ec, linewidths=1.6, linestyles=ls)
+        else:
+            tag = "OUT OF BOUNDS"
+            ax.text(0.5, 0.5, "OOB", ha="center", va="center", transform=ax.transAxes, fontsize=10, color="#6b7280")
+
+        ax.set_title(f"Night {ni+1} (+{dt_d:.1f} d)\n{tag}", fontsize=9.0, color="#111111")
         ax.set_xticks([])
         ax.set_yticks([])
 
-    # ช่องที่ 4: แผนที่เส้นทางวิ่ง (Motion Track)
-    ax4 = axes[3]
+    ax_t = axes[-1]
     xs = [p["x"] for p in pts]
     ys = [p["y"] for p in pts]
     pad = 45
     tx0, tx1 = max(0, int(min(xs)) - pad), min(W, int(max(xs)) + pad)
     ty0, ty1 = max(0, int(min(ys)) - pad), min(H, int(max(ys)) + pad)
-    max_proj = np.max(diff_imgs[[p["night"] for p in pts], ty0:ty1, tx0:tx1], axis=0)
-    v_lo, v_hi = np.percentile(max_proj, 10), np.percentile(max_proj, 99.6)
-    ax4.imshow(max_proj, origin="lower", cmap="gray_r", vmin=v_lo, vmax=max(v_hi, v_lo + 1e-3))
+    max_proj = np.nanmax(diff_imgs[[p["night"] for p in pts], ty0:ty1, tx0:tx1], axis=0)
+    v_lo, v_hi = np.nanpercentile(max_proj, 10), np.nanpercentile(max_proj, 99.6)
+    ax_t.imshow(max_proj, origin="lower", cmap="gray_r", vmin=v_lo, vmax=max(v_hi, v_lo + 1e-3))
     for k in range(len(pts)):
-        ax4.scatter([pts[k]["x"] - tx0], [pts[k]["y"] - ty0], s=140, facecolors="none", edgecolors="#dc2626", linewidths=1.4)
-        ax4.text(pts[k]["x"] - tx0 + 6, pts[k]["y"] - ty0 + 6, f"N{k+1}", color="#dc2626", fontsize=8.5, fontweight="bold")
+        ax_t.scatter([pts[k]["x"] - tx0], [pts[k]["y"] - ty0], s=140, facecolors="none", edgecolors="#dc2626", linewidths=1.4)
+        ax_t.text(pts[k]["x"] - tx0 + 6, pts[k]["y"] - ty0 + 6, f"N{pts[k]['night']+1}", color="#dc2626", fontsize=8.5, fontweight="bold")
         if k < len(pts) - 1:
-            ax4.annotate(
+            ax_t.annotate(
                 "",
                 xy=(pts[k + 1]["x"] - tx0, pts[k + 1]["y"] - ty0),
                 xytext=(pts[k]["x"] - tx0, pts[k]["y"] - ty0),
                 arrowprops=dict(arrowstyle="->", color="#dc2626", lw=1.4),
             )
-    ax4.set_title(f"Motion Track ({track['v_arcsec_hr']:.2f}\"/hr)\nEst. Dist ~{track['est_au']:.0f} AU", fontsize=9.5, color="#111111")
-    ax4.set_xticks([])
-    ax4.set_yticks([])
+    ax_t.set_title(f"Motion Track ({track['v_arcsec_hr']:.2f}\"/hr)\nEst. Dist ~{track['est_au']:.0f} AU", fontsize=9.0, color="#111111")
+    ax_t.set_xticks([])
+    ax_t.set_yticks([])
 
+    sb_suffix = f" | {skybot_text}" if skybot_text else ""
     fig.suptitle(
-        f"Multi-Night TNO / Dwarf Planet Track | {len(pts)} Nights | v = {track['v_arcsec_hr']:.2f} arcsec/hr (~{track['est_au']:.0f} AU)",
-        fontsize=11, color="#111111", y=1.02
+        f"Multi-Night TNO Check | {len(pts)}/{n_total} Linked Nights | v = {track['v_arcsec_hr']:.2f} arcsec/hr (~{track['est_au']:.0f} AU){sb_suffix}",
+        fontsize=10.5, color="#111111", y=1.02
     )
     plt.tight_layout()
     plt.savefig(png_path, dpi=150, facecolor="#ffffff", bbox_inches="tight")
     plt.close(fig)
 
-    # 2) สร้าง Animated Blink GIF แสดงการวิ่งข้ามคืน
     gif_frames = []
-    for k, p in enumerate(pts):
-        sub = diff_imgs[p["night"], ty0:ty1, tx0:tx1]
-        lo, hi = np.percentile(sub, 5), np.percentile(sub, 99.5)
-        norm = np.clip((sub - lo) / max(hi - lo, 1e-3), 0, 1)
+    for ni in range(n_total):
+        sub = diff_imgs[ni, ty0:ty1, tx0:tx1]
+        lo, hi = np.nanpercentile(sub, 5), np.nanpercentile(sub, 99.5)
+        norm = np.clip((np.nan_to_num(sub, nan=lo) - lo) / max(hi - lo, 1e-3), 0, 1)
         rgb = np.stack([255 - (norm * 255).astype(np.uint8)] * 3, axis=-1)
         im = PILImage.fromarray(np.flipud(rgb)).resize((280, 280), PILImage.NEAREST)
         draw = ImageDraw.Draw(im)
-        sx = (p["x"] - tx0) / max(tx1 - tx0, 1) * 280
-        sy = (1.0 - (p["y"] - ty0) / max(ty1 - ty0, 1)) * 280
-        draw.ellipse([sx - 12, sy - 12, sx + 12, sy + 12], outline=(220, 38, 38), width=2)
-        dt_d = p["mjd"] - pts[0]["mjd"]
-        draw.rectangle([4, 4, 155, 24], fill=(255, 255, 255))
-        draw.text((8, 8), f"Night {k+1} (+{dt_d:.1f} d)", fill=(17, 17, 17))
+        if ni in linked_map:
+            px, py = float(linked_map[ni]["x"]), float(linked_map[ni]["y"])
+            col, lbl = (220, 38, 38), "LINKED"
+        else:
+            px, py = _pred_xy(ni)
+            col, lbl = (37, 99, 235), "UNLINKED"
+        sx = (px - tx0) / max(tx1 - tx0, 1) * 280
+        sy = (1.0 - (py - ty0) / max(ty1 - ty0, 1)) * 280
+        draw.ellipse([sx - 12, sy - 12, sx + 12, sy + 12], outline=col, width=2)
+        dt_d = float(night_mjds[ni]) - t0_mjd
+        draw.rectangle([4, 4, 210, 24], fill=(255, 255, 255))
+        draw.text((8, 8), f"Night {ni+1} (+{dt_d:.1f} d) {lbl}", fill=col)
         gif_frames.append(im)
-
-    gif_frames[0].save(gif_path, save_all=True, append_images=gif_frames[1:], duration=550, loop=0)
+    gif_frames[0].save(gif_path, save_all=True, append_images=gif_frames[1:], duration=600, loop=0)
     return png_path, gif_path
