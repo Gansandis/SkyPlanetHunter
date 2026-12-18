@@ -1,3 +1,4 @@
+from tno_deep_stack_gpu import check_all_nights_continuity
 import io
 import os
 import re
@@ -175,6 +176,8 @@ def link_multinight_tno(
 
     diff_imgs = np.nan_to_num(night_imgs - static_med[None, :, :], nan=0.0)
     diff_imgs[:, static_mask] = 0.0
+    check_imgs = (night_imgs - static_med[None, :, :]).astype(np.float32)
+    check_imgs[:, static_mask] = np.nan
 
     # สกัดจุดแสงในแต่ละคืนด้วย SEP
     cat_per_night = []
@@ -246,6 +249,15 @@ def link_multinight_tno(
                             matched.append(best_p)
 
                     if len(matched) >= 3:
+                        dt0_hr = (p1["mjd"] - float(night_mjds[0])) * 24.0
+                        x0_t0 = p1["x"] - vx * dt0_hr
+                        y0_t0 = p1["y"] - vy * dt0_hr
+                        cont_ok, _, _, _, _, _ = check_all_nights_continuity(
+                            check_imgs, night_mjds, x0_t0, y0_t0, vx, vy,
+                            aperture_r=1, detect_sigma=1.5, max_empty_in_bounds=0, edge_margin=20
+                        )
+                        if not cont_ok:
+                            continue
                         sig = (round(p1["x"] / 8), round(p1["y"] / 8), round(vx, 1), round(vy, 1))
                         if sig in used_sig:
                             continue
