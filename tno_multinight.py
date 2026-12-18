@@ -1,0 +1,334 @@
+import io
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+import numpy as np
+import pandas as pd
+import requests
+import sep
+from scipy.ndimage import binary_dilation
+from astropy.io import fits
+from astropy.wcs import WCS
+from astropy.time import Time
+from astropy.coordinates import SkyCoord
+import astropy.units as u
+from reproject import reproject_interp
+from PIL import Image as PILImage, ImageDraw
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+
+def fetch_multinight_decam(
+    ra_deg: float,
+    dec_deg: float,
+    bands=("r", "VR", "i", "g"),
+    half_size: int = 768,
+    min_nights: int = 3,
+    max_nights: int = 5,
+    min_gap_days: float = 0.7,
+    max_span_days: float = 20.0,
+):
+    """ดึงภาพ DECam 4m ข้าม 3-5 คืนที่ห่างกัน 1-14 วัน เพื่อล่าดาวเคราะห์แคระระยะไกล (TNO)"""
+    sia_url = "https://astroarchive.noirlab.edu/api/sia/vohdu"
+    params = {
+        "POS": f"{ra_deg:.5f},{dec_deg:.5f}",
+        "SIZE": "0.05",
+        "instrument": "decam",
+        "proc_type": "instcal",
+        "prod_type": "image",
+        "format": "json",
+    }
+    resp = requests.get(sia_url, params=params, timeout=60)
+    resp.raise_for_status()
+    data = resp.json()
+    rows = data if isinstance(data, list) else data.get("results", data.get("data", []))
+    if not rows:
+        return None, None, None, None
+
+    df = pd.DataFrame(rows).dropna(subset=["url", "file_dateobs"]).copy()
+    if "ra_center" in df.columns and "dec_center" in df.columns:
+        sep_deg = np.hypot(
+            (df["ra_center"].astype(float) - ra_deg) * np.cos(np.radians(dec_deg)),
+            df["dec_center"].astype(float) - dec_deg,
+        )
+        df = df[sep_deg <= 0.15].copy()
+
+    df["band"] = df["archive_filename"].apply(
+        lambda s: m.group(1) if (m := re.search(r"_ooi_([A-Za-z0-9]+)_", str(s))) else "UNK"
+    )
+    df = df[df["band"].isin(bands)].copy()
+    df["dt_utc"] = pd.to_datetime(df["file_dateobs"], errors="coerce")
+    df = df.dropna(subset=["dt_utc"]).sort_values("dt_utc").reset_index(drop=True)
+    if len(df) < min_nights:
+        return None, None, None, None
+
+    df["mjd"] = Time(df["dt_utc"].dt.strftime("%Y-%m-%dT%H:%M:%S").tolist(), format="isot").mjd
+    df["night_id"] = (df["mjd"].diff().fillna(0) > 0.35).cumsum()
+
+    # เลือกชุด 3-5 คืนที่ห่างกันในหน้าต่างไม่เกิน max_span_days (เน้น r/VR/i ก่อน g)
+    band_rank = {"VR": 4, "r": 4, "i": 3, "g": 1}
+    best_cluster, best_score, best_band = None, -1, None
+    for b in sorted(df["band"].unique(), key=lambda x: -band_rank.get(x, 0)):
+        sub = df[df["band"] == b]
+        n_df = sub.groupby("night_id")["mjd"].median().reset_index().sort_values("mjd")
+        mjds_n = n_df["mjd"].values
+        nids = n_df["night_id"].values
+        for i in range(len(mjds_n)):
+            picked = [nids[i]]
+            last_mjd = mjds_n[i]
+            for j in range(i + 1, len(mjds_n)):
+                if mjds_n[j] - mjds_n[i] > max_span_days:
+                    break
+                if mjds_n[j] - last_mjd >= min_gap_days:
+                    picked.append(nids[j])
+                    last_mjd = mjds_n[j]
+                if len(picked) >= max_nights:
+                    break
+            if len(picked) >= min_nights:
+                sc = len(picked) * 10 + band_rank.get(b, 0) * 2
+                if sc > best_score:
+                    best_score = sc
+                    best_cluster = picked
+                    best_band = b
+
+    if not best_cluster:
+        return None, None, None, None
+
+    # ดาวน์โหลดคืนละสูงสุด 2 เฟรมมาทำ Median ประจำคืน (ฆ่ารังสีคอสมิก)
+    tasks = []
+    for nid in best_cluster:
+        ndf = df[(df["band"] == best_band) & (df["night_id"] == nid)].head(2)
+        for _, row in ndf.iterrows():
+            tasks.append((nid, row["url"], float(row["mjd"])))
+
+    def _dl(args):
+        nid, url_i, mjd_i = args
+        try:
+            r = requests.get(url_i, timeout=120)
+            r.raise_for_status()
+            with fits.open(io.BytesIO(r.content)) as hdul:
+                hdu = next(h for h in hdul if h.data is not None and h.data.ndim == 2)
+                return nid, hdu.data.astype(np.float32), WCS(hdu.header), mjd_i
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        loaded = [x for x in ex.map(_dl, tasks) if x is not None]
+    if len(loaded) < min_nights:
+        return None, None, None, None
+
+    ref_img, ref_wcs = loaded[0][1], loaded[0][2]
+    pos = SkyCoord(ra=ra_deg * u.deg, dec=dec_deg * u.deg, frame="icrs")
+    px_c, py_c = ref_wcs.world_to_pixel(pos)
+    cx = int(np.clip(round(float(px_c)), half_size, ref_img.shape[1] - half_size))
+    cy = int(np.clip(round(float(py_c)), half_size, ref_img.shape[0] - half_size))
+    sub_wcs = ref_wcs[cy - half_size:cy + half_size, cx - half_size:cx + half_size]
+
+    def _align(item):
+        idx_k, (nid, img_i, wcs_i, mjd_i) = item
+        if idx_k == 0:
+            crop = img_i[cy - half_size:cy + half_size, cx - half_size:cx + half_size]
+        else:
+            crop, _ = reproject_interp((img_i, wcs_i), sub_wcs, shape_out=(2 * half_size, 2 * half_size))
+        if np.isnan(crop).mean() > 0.45:
+            return None
+        crop = np.nan_to_num(crop, nan=float(np.nanmedian(crop)))
+        bkg = sep.Background(np.ascontiguousarray(crop, dtype=np.float64))
+        return nid, crop - bkg.back(), mjd_i
+
+    with ThreadPoolExecutor(max_workers=4) as ex_al:
+        aligned_raw = [x for x in ex_al.map(_align, enumerate(loaded)) if x is not None]
+
+    # รวมเฟรมในคืนเดียวกันเป็นภาพ Median ประจำคืน
+    night_imgs, night_mjds = [], []
+    for nid in best_cluster:
+        group = [x for x in aligned_raw if x[0] == nid]
+        if not group:
+            continue
+        night_imgs.append(np.median([x[1] for x in group], axis=0).astype(np.float32))
+        night_mjds.append(float(np.mean([x[2] for x in group])))
+
+    if len(night_imgs) < min_nights:
+        return None, None, None, None
+    return np.array(night_imgs, dtype=np.float32), np.array(night_mjds, dtype=np.float64), sub_wcs, best_band
+
+
+def link_multinight_tno(
+    night_imgs: np.ndarray,
+    night_mjds: np.ndarray,
+    px_scale: float = 0.263,
+    min_arcsec_hr: float = 0.2,
+    max_arcsec_hr: float = 5.5,
+    snr_thresh: float = 6.0,
+    tol_px: float = 12.0,
+):
+    """เชื่อมจุดแสงที่วิ่งเป็นเส้นตรงข้าม 3+ คืน (Tracklet Linking) สำหรับวัตถุไกล 30-250+ AU"""
+    N, H, W = night_imgs.shape
+    static_med = np.nanmedian(night_imgs, axis=0)
+    second_min = np.sort(np.nan_to_num(night_imgs, nan=0.0), axis=0)[1]
+    bg_med = float(np.nanmedian(second_min))
+    bg_mad = float(np.nanmedian(np.abs(second_min - bg_med))) * 1.4826 + 1e-6
+    static_mask = binary_dilation((second_min - bg_med) > (5.0 * bg_mad), iterations=2)
+
+    diff_imgs = np.nan_to_num(night_imgs - static_med[None, :, :], nan=0.0)
+    diff_imgs[:, static_mask] = 0.0
+
+    # สกัดจุดแสงในแต่ละคืนด้วย SEP
+    cat_per_night = []
+    for i in range(N):
+        d = np.ascontiguousarray(diff_imgs[i], dtype=np.float64)
+        rms = float(np.nanmedian(np.abs(d - np.nanmedian(d)))) * 1.4826 + 1e-6
+        objs = sep.extract(d, thresh=snr_thresh, err=rms, minarea=4)
+        pts = []
+        for o in objs:
+            x, y = float(o["x"]), float(o["y"])
+            if x < 20 or x > W - 20 or y < 20 or y > H - 20:
+                continue
+            elong = float(o["a"]) / max(float(o["b"]), 1e-3)
+            if elong > 2.5:
+                continue
+            pts.append({"night": i, "mjd": float(night_mjds[i]), "x": x, "y": y, "flux": float(o["flux"]), "snr": float(o["peak"] / rms)})
+        cat_per_night.append(pts)
+
+    # เชื่อมคู่คืนที่ 0 -> คืนที่ 1 (หรือคืนถัดไป) แล้วทำนายตำแหน่งในคืนที่ 3+
+    tracks = []
+    used_sig = set()
+    for i in range(N - 2):
+        for j in range(i + 1, N - 1):
+            dt_hr = (night_mjds[j] - night_mjds[i]) * 24.0
+            if dt_hr <= 0.1:
+                continue
+            for p1 in cat_per_night[i]:
+                for p2 in cat_per_night[j]:
+                    if not (0.35 <= p2["flux"] / max(p1["flux"], 1e-6) <= 2.8):
+                        continue
+                    vx = (p2["x"] - p1["x"]) / dt_hr
+                    vy = (p2["y"] - p1["y"]) / dt_hr
+                    v_arcsec = float(np.hypot(vx, vy) * px_scale)
+                    if not (min_arcsec_hr <= v_arcsec <= max_arcsec_hr):
+                        continue
+
+                    matched = [p1, p2]
+                    for k in range(j + 1, N):
+                        dt_k = (night_mjds[k] - night_mjds[i]) * 24.0
+                        px_pred = p1["x"] + vx * dt_k
+                        py_pred = p1["y"] + vy * dt_k
+                        best_p, best_d = None, tol_px
+                        for pk in cat_per_night[k]:
+                            if not (0.35 <= pk["flux"] / max(p1["flux"], 1e-6) <= 2.8):
+                                continue
+                            dist = float(np.hypot(pk["x"] - px_pred, pk["y"] - py_pred))
+                            if dist < best_d:
+                                best_d = dist
+                                best_p = pk
+                        if best_p is not None:
+                            matched.append(best_p)
+
+                    if len(matched) >= 3:
+                        sig = (round(p1["x"] / 8), round(p1["y"] / 8), round(vx, 1), round(vy, 1))
+                        if sig in used_sig:
+                            continue
+                        used_sig.add(sig)
+                        est_au = 148.0 / max(v_arcsec, 0.1)
+                        tracks.append({
+                            "points": matched,
+                            "vx_px_hr": vx,
+                            "vy_px_hr": vy,
+                            "v_arcsec_hr": v_arcsec,
+                            "est_au": est_au,
+                            "mean_snr": float(np.mean([p["snr"] for p in matched])),
+                        })
+
+    tracks.sort(key=lambda t: (-len(t["points"]), -t["mean_snr"]))
+    dedup, used_pts = [], []
+    for tr in tracks:
+        cur = {(p["night"], round(p["x"] / 6), round(p["y"] / 6)) for p in tr["points"]}
+        if any(len(cur & prev) >= 2 for prev in used_pts):
+            continue
+        dedup.append(tr)
+        used_pts.append(cur)
+    return dedup, diff_imgs
+
+
+def render_tno_motion_proof(diff_imgs, night_mjds, track, png_path, gif_path, crop_r=30):
+    """สร้างภาพ 4 ช่องสไตล์ ApJ (แสดงเส้นทางวิ่ง + ลูกศร) และภาพเคลื่อนไหว Blink GIF"""
+    pts = track["points"]
+    plt.rcParams.update({
+        "font.family": "serif",
+        "mathtext.fontset": "stix",
+        "axes.edgecolor": "#111111",
+        "axes.linewidth": 1.0,
+    })
+
+    # 1) ภาพ 4 ช่อง: คืน 1 | คืน 2 | คืน 3 | แผนที่เส้นทางวิ่งรวม
+    fig, axes = plt.subplots(1, 4, figsize=(13.5, 3.4), facecolor="#ffffff")
+    H, W = diff_imgs.shape[1], diff_imgs.shape[2]
+
+    for idx in range(3):
+        ax = axes[idx]
+        p = pts[min(idx, len(pts) - 1)]
+        img = diff_imgs[p["night"]]
+        cx, cy = int(round(p["x"])), int(round(p["y"]))
+        y0, y1 = max(0, cy - crop_r), min(H, cy + crop_r)
+        x0, x1 = max(0, cx - crop_r), min(W, cx + crop_r)
+        patch = img[y0:y1, x0:x1]
+        v_lo, v_hi = np.percentile(patch, 5), np.percentile(patch, 99.5)
+        ax.imshow(patch, origin="lower", cmap="gray_r", vmin=v_lo, vmax=max(v_hi, v_lo + 1e-3))
+        ax.scatter([cx - x0], [cy - y0], s=260, facecolors="none", edgecolors="#dc2626", linewidths=1.6)
+        dt_d = p["mjd"] - pts[0]["mjd"]
+        ax.set_title(f"Night {idx+1} (+{dt_d:.1f} d)\nSNR={p['snr']:.1f}", fontsize=9.5, color="#111111")
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+    # ช่องที่ 4: แผนที่เส้นทางวิ่ง (Motion Track)
+    ax4 = axes[3]
+    xs = [p["x"] for p in pts]
+    ys = [p["y"] for p in pts]
+    pad = 45
+    tx0, tx1 = max(0, int(min(xs)) - pad), min(W, int(max(xs)) + pad)
+    ty0, ty1 = max(0, int(min(ys)) - pad), min(H, int(max(ys)) + pad)
+    max_proj = np.max(diff_imgs[[p["night"] for p in pts], ty0:ty1, tx0:tx1], axis=0)
+    v_lo, v_hi = np.percentile(max_proj, 10), np.percentile(max_proj, 99.6)
+    ax4.imshow(max_proj, origin="lower", cmap="gray_r", vmin=v_lo, vmax=max(v_hi, v_lo + 1e-3))
+    for k in range(len(pts)):
+        ax4.scatter([pts[k]["x"] - tx0], [pts[k]["y"] - ty0], s=140, facecolors="none", edgecolors="#dc2626", linewidths=1.4)
+        ax4.text(pts[k]["x"] - tx0 + 6, pts[k]["y"] - ty0 + 6, f"N{k+1}", color="#dc2626", fontsize=8.5, fontweight="bold")
+        if k < len(pts) - 1:
+            ax4.annotate(
+                "",
+                xy=(pts[k + 1]["x"] - tx0, pts[k + 1]["y"] - ty0),
+                xytext=(pts[k]["x"] - tx0, pts[k]["y"] - ty0),
+                arrowprops=dict(arrowstyle="->", color="#dc2626", lw=1.4),
+            )
+    ax4.set_title(f"Motion Track ({track['v_arcsec_hr']:.2f}\"/hr)\nEst. Dist ~{track['est_au']:.0f} AU", fontsize=9.5, color="#111111")
+    ax4.set_xticks([])
+    ax4.set_yticks([])
+
+    fig.suptitle(
+        f"Multi-Night TNO / Dwarf Planet Track | {len(pts)} Nights | v = {track['v_arcsec_hr']:.2f} arcsec/hr (~{track['est_au']:.0f} AU)",
+        fontsize=11, color="#111111", y=1.02
+    )
+    plt.tight_layout()
+    plt.savefig(png_path, dpi=150, facecolor="#ffffff", bbox_inches="tight")
+    plt.close(fig)
+
+    # 2) สร้าง Animated Blink GIF แสดงการวิ่งข้ามคืน
+    gif_frames = []
+    for k, p in enumerate(pts):
+        sub = diff_imgs[p["night"], ty0:ty1, tx0:tx1]
+        lo, hi = np.percentile(sub, 5), np.percentile(sub, 99.5)
+        norm = np.clip((sub - lo) / max(hi - lo, 1e-3), 0, 1)
+        rgb = np.stack([255 - (norm * 255).astype(np.uint8)] * 3, axis=-1)
+        im = PILImage.fromarray(np.flipud(rgb)).resize((280, 280), PILImage.NEAREST)
+        draw = ImageDraw.Draw(im)
+        sx = (p["x"] - tx0) / max(tx1 - tx0, 1) * 280
+        sy = (1.0 - (p["y"] - ty0) / max(ty1 - ty0, 1)) * 280
+        draw.ellipse([sx - 12, sy - 12, sx + 12, sy + 12], outline=(220, 38, 38), width=2)
+        dt_d = p["mjd"] - pts[0]["mjd"]
+        draw.rectangle([4, 4, 155, 24], fill=(255, 255, 255))
+        draw.text((8, 8), f"Night {k+1} (+{dt_d:.1f} d)", fill=(17, 17, 17))
+        gif_frames.append(im)
+
+    gif_frames[0].save(gif_path, save_all=True, append_images=gif_frames[1:], duration=550, loop=0)
+    return png_path, gif_path

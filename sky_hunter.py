@@ -144,7 +144,10 @@ class SkyPlanetHunter:
             span_hr=("mjd", lambda s: (s.max() - s.min()) * 24.0),
         ).reset_index()
         good = summary[(summary["n_frames"] >= 5) & (summary["span_hr"] >= 0.5) & (summary["span_hr"] <= 6.0)]
-        top = good.sort_values("n_frames", ascending=False).iloc[0]
+        band_rank = {'VR': 4, 'r': 4, 'i': 3, 'g': 1}
+        good = good.copy()
+        good['score'] = good['n_frames'] + good['band'].map(lambda b: band_rank.get(b, 0) * 2)
+        top = good.sort_values(['score', 'n_frames'], ascending=False).iloc[0]
 
         visit_df = df[(df["night_id"] == top["night_id"]) & (df["band"] == top["band"])].sort_values("mjd")
         idxs = np.linspace(0, len(visit_df) - 1, min(max_frames, len(visit_df)), dtype=int)
@@ -172,18 +175,21 @@ class SkyPlanetHunter:
         cy = int(np.clip(round(float(py_c)), half_size, ref_img.shape[0] - half_size))
         sub_wcs = ref_wcs[cy - half_size:cy + half_size, cx - half_size:cx + half_size]
 
-        aligned, mjds = [], []
-        for idx_k, (_, img_i, wcs_i, mjd_i) in enumerate(loaded):
+        def _align_one(item):
+            idx_k, (_, img_i, wcs_i, mjd_i) = item
             if idx_k == 0:
                 crop = img_i[cy - half_size:cy + half_size, cx - half_size:cx + half_size]
             else:
                 crop, _ = reproject_interp((img_i, wcs_i), sub_wcs, shape_out=(2 * half_size, 2 * half_size))
             if np.isnan(crop).mean() > 0.50:
-                continue
+                return None
             crop = np.nan_to_num(crop, nan=float(np.nanmedian(crop)))
             bkg = sep.Background(np.ascontiguousarray(crop, dtype=np.float64))
-            aligned.append(crop - bkg.back())
-            mjds.append(mjd_i)
+            return (crop - bkg.back(), mjd_i)
+        with ThreadPoolExecutor(max_workers=4) as ex_al:
+            res_al = [x for x in ex_al.map(_align_one, enumerate(loaded)) if x is not None]
+        aligned = [x[0] for x in res_al]
+        mjds = [x[1] for x in res_al]
 
         return np.array(aligned, dtype=np.float32), np.array(mjds, dtype=np.float64), sub_wcs, str(top["band"])
 
