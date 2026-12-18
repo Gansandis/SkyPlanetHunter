@@ -1,3 +1,8 @@
+try:
+    from tess_anomaly_vetter import detect_optical_anomalies
+except Exception:
+    detect_optical_anomalies = None
+
 import os
 import sys
 import io
@@ -209,6 +214,39 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 dur_d = float(res.get("duration_hours", 1.5)) / 24.0
                 is_clean, snr, folded = check_transit_flatness(lc, p, t0, dur_d)
                 run_summary.append((float(snr), star, float(p), bool(is_clean), profile, folded, lc, t0))
+                # ตรวจของแปลกแบบไม่เป็นคาบ (Microlensing / Flare / Deep Asymmetric Dip)
+                if detect_optical_anomalies is not None:
+                    try:
+                        _t_arr = np.asarray(lc.time.value, dtype=float)
+                        _f_arr = np.asarray(lc.flux.value, dtype=float)
+                        _anoms = detect_optical_anomalies(_t_arr, _f_arr, bright_sigma=4.5, dip_sigma=5.5)
+                        if _anoms:
+                            _a = max(_anoms, key=lambda x: abs(x.peak_sigma))
+                            _p_img = f'/tmp/anom_{star.replace(" ", "_")}.png'
+                            _win = np.abs(_t_arr - _a.peak_time) <= 0.6
+                            if np.sum(_win) >= 5:
+                                _fig, _ax = plt.subplots(figsize=(6.4, 3.2), facecolor='#ffffff')
+                                _ax.plot(_t_arr[_win] - _a.peak_time, _f_arr[_win], color='#111111', lw=1.0)
+                                _ax.axvline(0, color='#dc2626', ls='--', lw=0.9, alpha=0.8)
+                                _ax.set_xlabel('Time from peak (days)')
+                                _ax.set_ylabel('Normalized Flux')
+                                _ax.set_title(f'{star} | peak={_a.peak_sigma:+.1f} sigma | {_a.duration_pts} pts', fontsize=9.5)
+                                _ax.grid(True, alpha=0.25)
+                                plt.tight_layout()
+                                plt.savefig(_p_img, dpi=140, facecolor='#ffffff', bbox_inches='tight')
+                                plt.close(_fig)
+                            else:
+                                _p_img = None
+                            _st_lbl = (profile or {}).get('star_type', 'Star')
+                            _cn_lbl = (profile or {}).get('constellation', '-')
+                            _msg = (
+                                f'พบสัญญาณแปลกไม่เป็นคาบที่ {star} ({_st_lbl}, {_cn_lbl})\n'
+                                f'- ประเภท: {_a.kind}\n'
+                                f'- ความแรงสูงสุด: {_a.peak_sigma:+.1f} sigma ({_a.duration_pts} จุดข้อมูล)'
+                            )
+                            send_alert(f'{_a.kind} {star}', _msg, image_path=_p_img)
+                    except Exception as _e_an:
+                        print(f'  [anomaly skip] {star}: {_e_an}')
 
                 if is_clean:
                     # ด่านยืนยันซ้ำ 2 ขั้นด้วย Multi-Sector (สูงสุด 3 Sectors)
