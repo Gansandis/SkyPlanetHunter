@@ -252,9 +252,10 @@ def link_multinight_tno(
                         dt0_hr = (p1["mjd"] - float(night_mjds[0])) * 24.0
                         x0_t0 = p1["x"] - vx * dt0_hr
                         y0_t0 = p1["y"] - vy * dt0_hr
-                        cont_ok, _, _, _, _, _ = check_all_nights_continuity(
+                        allow_empty = 1 if (N >= 5 and len(matched) >= 4) else 0
+                        cont_ok, _, _, _, emp_n, cont_note = check_all_nights_continuity(
                             check_imgs, night_mjds, x0_t0, y0_t0, vx, vy,
-                            aperture_r=1, detect_sigma=1.5, max_empty_in_bounds=0, edge_margin=20
+                            aperture_r=1, detect_sigma=1.5, max_empty_in_bounds=allow_empty, edge_margin=20
                         )
                         if not cont_ok:
                             continue
@@ -270,6 +271,8 @@ def link_multinight_tno(
                             "v_arcsec_hr": v_arcsec,
                             "est_au": est_au,
                             "mean_snr": float(np.mean([p["snr"] for p in matched])),
+                                "cont_note": cont_note if "cont_note" in locals() else "",
+                                "est_au_note": "approx (near opposition)",
                         })
 
     tracks.sort(key=lambda t: (-len(t["points"]), -t["mean_snr"]))
@@ -362,9 +365,10 @@ def render_tno_motion_proof(diff_imgs, night_mjds, track, png_path, gif_path, cr
     ax_t.set_xticks([])
     ax_t.set_yticks([])
 
-    sb_suffix = f" | {skybot_text}" if skybot_text else ""
+    note_txt = f" | {track.get('cont_note', '')}" if track.get("cont_note") else ""
+    sb_suffix = (f" | {skybot_text}" if skybot_text else "") + note_txt
     fig.suptitle(
-        f"Multi-Night TNO Check | {len(pts)}/{n_total} Linked Nights | v = {track['v_arcsec_hr']:.2f} arcsec/hr (~{track['est_au']:.0f} AU){sb_suffix}",
+        f"Multi-Night TNO Check | {len(pts)}/{n_total} Linked Nights | v = {track['v_arcsec_hr']:.2f} arcsec/hr (~{track['est_au']:.0f} AU approx){sb_suffix}",
         fontsize=10.5, color="#111111", y=1.02
     )
     plt.tight_layout()
