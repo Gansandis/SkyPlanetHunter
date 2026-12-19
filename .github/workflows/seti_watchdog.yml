@@ -1,0 +1,46 @@
+name: 24/7 SETI Archival Sweeper
+
+on:
+  schedule:
+    - cron: '12 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: seti-watchdog-singleton
+  cancel-in-progress: false
+
+jobs:
+  seti:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install -q numpy matplotlib requests h5py hdf5plugin
+
+      - name: Run Hourly SETI Sweep (CPU, 0 GPU)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_TOPIC_SETI: "6"
+        run: python3 seti_sweeper.py
+
+      - name: Save SETI Progress
+        run: |
+          git config user.name "SkyWatchdog Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add seti_state.json || true
+          git commit -m "Hourly SETI Sweep Progress" || true
+          git pull --rebase origin main || true
+          git push
