@@ -150,6 +150,26 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
             )
             found_alerts.append(msg)
             state["total_alerts"] += 1
+            try:
+                import requests as _rq
+                _dets = _rq.get(f'https://api.alerce.online/ztf/v1/objects/{oid}/detections', timeout=10)
+                _prbs = _rq.get(f'https://api.alerce.online/ztf/v1/objects/{oid}/probabilities', timeout=10)
+                _parts = []
+                if _dets.ok and _dets.json():
+                    _last = max(_dets.json(), key=lambda x: x.get('mjd', 0))
+                    _rb = _last.get('rb')
+                    _drb = _last.get('drb')
+                    _tag = ''
+                    if _drb is not None:
+                        _tag = ' ✅ [High-Conf Real]' if _drb >= 0.9 else (' ⚠️ [Likely Bogus?]' if _drb < 0.2 else '')
+                    _parts.append(f'rb={_rb:.2f} | drb={_drb:.4f}{_tag}' if _drb is not None else f'rb={_rb:.2f}')
+                if _prbs.ok and _prbs.json():
+                    _top = max(_prbs.json(), key=lambda x: x.get('probability', 0))
+                    _parts.append(f"AI={_top.get('class_name')} ({_top.get('probability',0)*100:.1f}%)")
+                if _parts:
+                    msg += '\n- ALeRCE Vetting (alerce_meta_note): ' + ' | '.join(_parts)
+            except Exception:
+                pass
             send_alert(f"☄️ [ZTF Real-Time Alert] {oid}", msg, image_path=img_path)
 
     # --- 2) กวาดคลัง NASA TESS ต่อจากจุดเดิม + ยืนยันซ้ำ Multi-Sector ---
@@ -272,7 +292,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                             _msg = (
                                 f'พบสัญญาณแปลกไม่เป็นคาบที่ {star} ({_st_lbl}, {_cn_lbl})\n'
                                 f'- ประเภท: {_a.kind}\n'
-                                f'- ความแรงสูงสุด: {_a.peak_sigma:+.1f} sigma ({_a.duration_pts} จุดข้อมูล)'
+                                f'- ความแรงสูงสุด: {_a.peak_sigma:+.1f} sigma ({_a.duration_pts} จุดข้อมูล)\n- เวลาพีค: BTJD={_a.peak_time:.3f}'
                             )
                             send_alert(f'{_a.kind} {star}', _msg, image_path=_p_img)
                     except Exception as _e_an:
