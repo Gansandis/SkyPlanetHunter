@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: '12 * * * *'
   workflow_dispatch:
+  workflow_run:
+    workflows: ["24/7 Sky Archive Sweeper"]
+    types: [completed]
 
 permissions:
   contents: write
