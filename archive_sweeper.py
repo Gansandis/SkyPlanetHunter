@@ -167,6 +167,57 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     _top = max(_prbs.json(), key=lambda x: x.get('probability', 0))
                     _parts.append(f"AI={_top.get('class_name')} ({_top.get('probability',0)*100:.1f}%)")
                 if _parts:
+                    # Auto-Tag: SkyBoT (Asteroid) & WISeREP (SN/TNS) [non-destructive]
+                    _ld = locals().get('_last')
+                    _ra_v = _ld.get('ra') if isinstance(_ld, dict) else None
+                    _dec_v = _ld.get('dec') if isinstance(_ld, dict) else None
+                    _mjd_v = _ld.get('mjd') if isinstance(_ld, dict) else None
+                    if _ra_v is not None and _dec_v is not None and _mjd_v is not None:
+                        try:
+                            _sb_r = _rq.get('https://ssp.imcce.fr/webservices/skybot/api/conesearch.php', params={
+                                'TIME': f'{float(_mjd_v) + 2400000.5:.6f}',
+                                'RA': f'{float(_ra_v):.6f}',
+                                'DEC': f'{float(_dec_v):.6f}',
+                                'SR': '0.02', 'VERB': '2', 'RESPONSEFORMAT': 'text',
+                            }, timeout=8)
+                            if _sb_r.status_code == 200:
+                                _sb_lines = [ln.strip() for ln in _sb_r.text.splitlines() if ln.strip() and not ln.startswith('#')]
+                                _sb_hit = None
+                                for _ln in _sb_lines:
+                                    _cols = [c.strip() for c in _ln.split('|')]
+                                    if len(_cols) >= 8:
+                                        try:
+                                            _cd = float(_cols[7])
+                                        except Exception:
+                                            _cd = 999.0
+                                        if _cd <= 15.0 and (_sb_hit is None or _cd < _sb_hit[0]):
+                                            _sb_hit = (_cd, _cols[0], _cols[1])
+                                if _sb_hit is not None:
+                                    _lbl = f'{_sb_hit[1]} {_sb_hit[2]}'.strip() if _sb_hit[1] != '-' else _sb_hit[2]
+                                    _parts.append(f'🪨 [Asteroid: {_lbl} ({_sb_hit[0]:.1f}")]')
+                                else:
+                                    _parts.append('✨ [No Asteroid Match]')
+                        except Exception:
+                            pass
+                        try:
+                            import csv as _csv, io as _io
+                            _wr_r = _rq.get('https://www.wiserep.org/search', params={
+                                'ra': f'{float(_ra_v):.6f}', 'decl': f'{float(_dec_v):.6f}',
+                                'radius': '5', 'radius_coords': 'arcsec', 'format': 'csv',
+                                'display[redshift]': '1', 'display[type]': '1',
+                            }, timeout=8)
+                            if _wr_r.status_code == 200 and 'IAU name' in _wr_r.text:
+                                _rows = list(_csv.DictReader(_io.StringIO(_wr_r.text)))
+                                if _rows:
+                                    _w0 = _rows[0]
+                                    _iau = (_w0.get('IAU name') or '').strip()
+                                    _typ = (_w0.get('Obj. Type') or '').strip()
+                                    _z = (_w0.get('Redshift') or '').strip()
+                                    _w_info = ' '.join(x for x in [_iau, _typ, f'z={_z}' if _z else ''] if x)
+                                    if _w_info:
+                                        _parts.append(f'🏷️ [WISeREP: {_w_info}]')
+                        except Exception:
+                            pass
                     msg += '\n- ALeRCE Vetting (alerce_meta_note): ' + ' | '.join(_parts)
             except Exception:
                 pass
