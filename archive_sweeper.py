@@ -229,7 +229,8 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
     attempts = 0
     run_summary = []
 
-    while scanned_this_run < batch_stars and attempts < 8:
+    import time as _sw_t; _sw_t0 = _sw_t.time(); _sw_max = int(os.environ.get('SWEEP_MAX_SEC', '600'))
+    while scanned_this_run < batch_stars and attempts < 8 and (_sw_t.time() - _sw_t0) < _sw_max:
         idx = state["grid_index"] % len(grid)
         ra_c, dec_c = grid[idx]
         attempts += 1
@@ -255,6 +256,9 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
 
         exhausted_tile = True
         for row in tbl:
+            if (_sw_t.time() - _sw_t0) >= _sw_max:
+                print(f'[SWEEP SOFT-STOP] reached {_sw_max}s budget, saving state cleanly')
+                break
             if scanned_this_run >= batch_stars:
                 exhausted_tile = False
                 break
@@ -660,4 +664,4 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
 
 if __name__ == "__main__":
     n = int(os.getenv("SWEEP_BATCH", "15"))
-    run_archive_sweep(batch_stars=n, ztf_limit=5)
+    run_archive_sweep(batch_stars=n, ztf_limit=3)
