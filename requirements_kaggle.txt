@@ -1,0 +1,9 @@
+astroquery
+astropy
+photutils
+sep
+reproject
+scikit-image
+numpy
+matplotlib
+requests

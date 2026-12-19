@@ -147,6 +147,9 @@ class SkyPlanetHunter:
         band_rank = {'VR': 4, 'r': 4, 'i': 3, 'g': 1}
         good = good.copy()
         good['score'] = good['n_frames'] + good['band'].map(lambda b: band_rank.get(b, 0) * 2)
+        if good.empty:
+            print('ไม่พบชุดเฟรม DECam ที่ซ้อนทับเพียงพอในพิกัดนี้')
+            return None, None, None
         top = good.sort_values(['score', 'n_frames'], ascending=False).iloc[0]
 
         visit_df = df[(df["night_id"] == top["night_id"]) & (df["band"] == top["band"])].sort_values("mjd")

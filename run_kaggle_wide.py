@@ -9,6 +9,19 @@ Kaggle GPU T4 x2 runner for Sky Planet Hunter (250 fields = 10 DEEP_CENTERS x 5x
 
 from __future__ import annotations
 
+try:
+    import os as _os
+    from kaggle_secrets import UserSecretsClient
+    _sc = UserSecretsClient()
+    for _k in ('TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID'):
+        if not _os.environ.get(_k):
+            _v = _sc.get_secret(_k)
+            if _v:
+                _os.environ[_k] = _v
+except Exception:
+    pass
+
+
 import os
 import time
 import torch
