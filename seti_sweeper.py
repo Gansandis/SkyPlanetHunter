@@ -21,7 +21,11 @@ SETI_TOPIC_ID = int(os.environ.get("TG_TOPIC_SETI", "6"))
 
 # Open Breakthrough Listen archive index URLs (real .h5 files)
 SEED_INDICES = [
-    "https://" + "blpd14.ssl.berkeley.edu/voyager_2020/single_coarse_channel/",
+    "http://" + "blpd14.ssl.berkeley.edu/voyager_2020/single_coarse_channel/",
+]
+FALLBACK_H5 = [
+    "http://" + "blpd14.ssl.berkeley.edu/voyager_2020/single_coarse_channel/single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5",
+    "http://" + "blpd14.ssl.berkeley.edu/voyager_2020/single_coarse_channel/single_coarse_guppi_59046_80354_DIAG_VOYAGER-1_0012.rawspec.0000.h5",
 ]
 
 
@@ -45,14 +49,17 @@ def _discover_h5_urls() -> list[str]:
     for base in SEED_INDICES:
         try:
             r = getattr(_REQ, "get")(base, timeout=15)
+            print(f"[SETI INDEX] {base} -> HTTP {r.status_code} ({len(r.text)} bytes)")
             if r.status_code != 200:
                 continue
-            for m in re.findall(r'href="([^"]+\.h5)"', r.text, flags=re.IGNORECASE):
+            for m in re.findall(r"href=[\"']([^\"']+\.h5)[\"']", r.text, flags=re.IGNORECASE):
                 u = urljoin(base, m)
                 if u not in urls:
                     urls.append(u)
-        except Exception:
-            continue
+        except Exception as e:
+            print(f"[SETI INDEX ERR] {base}: {e}")
+    if not urls:
+        urls = list(FALLBACK_H5)
     return urls
 
 
