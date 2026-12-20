@@ -67,9 +67,9 @@ def skybot_check(ra, dec, mjd0, radius=60):
 
 def send_tg_photo(png_path, caption):
     tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.environ.get("TELEGRAM_CHAT_ID", "-1006075645389").strip()
-    if not tok:
-        print("[TG SKIP] TELEGRAM_BOT_TOKEN not set\n" + caption)
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not tok or not chat:
+        print("[TG SKIP] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set\n" + caption)
         return False
     url = f"https://api.telegram.org/bot{tok}/sendPhoto"
     with open(png_path, "rb") as f:
@@ -85,9 +85,9 @@ def send_tg_photo(png_path, caption):
 
 def send_tg_text(text):
     tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.environ.get("TELEGRAM_CHAT_ID", "-1006075645389").strip()
-    if not tok:
-        print("[TG SKIP] TELEGRAM_BOT_TOKEN not set\n" + text)
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not tok or not chat:
+        print("[TG SKIP] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set\n" + text)
         return False
     data = urllib.parse.urlencode({
         "chat_id": chat,

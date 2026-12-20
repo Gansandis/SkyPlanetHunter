@@ -153,7 +153,7 @@ def run_watchdog(max_tess_stars: int = 4, ztf_limit: int = 3):
             res = eh.search_transit_bls(lc, min_period=0.8, max_period=15.0)
             p = float(res["period_days"])
             t0 = res["t0"]
-            dur_d = float(res.get("duration_hours", 1.5)) / 24.0
+            dur_d = float(res.get("duration_hr", res.get("duration_hours", 1.5))) / 24.0
             is_clean, snr, folded = check_transit_flatness(lc, p, t0, dur_d)
             if is_clean:
                 found_interesting = True

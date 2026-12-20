@@ -116,17 +116,19 @@ def _measure_single_transit(t, f, t_pred, dur_d):
     }
 
 
-def analyze_ttv(tic_id: str, period_d: float, t0_btjd: float, dur_d: float, max_sectors: int = 8, plot_path: str = None):
+def analyze_ttv(tic_id: str, period_d: float, t0_btjd: float, dur_d: float, max_sectors: int = 8, plot_path: str = None, preloaded_lcc=None):
     """วิเคราะห์ TTV (O-C) จาก TESS Light Curves หลาย Sector"""
-    sr = lk.search_lightcurve(tic_id, mission="TESS", author="SPOC", exptime=120)
-    if len(sr) == 0:
-        sr = lk.search_lightcurve(tic_id, mission="TESS", author="SPOC")
-    if len(sr) == 0:
-        return {"status": "no_data", "n_transits": 0}
+    lcc = preloaded_lcc
+    if lcc is None:
+        sr = lk.search_lightcurve(tic_id, mission="TESS", author="SPOC", exptime=120)
+        if len(sr) == 0:
+            sr = lk.search_lightcurve(tic_id, mission="TESS", author="SPOC")
+        if len(sr) == 0:
+            return {"status": "no_data", "n_transits": 0}
 
-    lcc = sr[:max_sectors].download_all()
-    if lcc is None or len(lcc) == 0:
-        return {"status": "download_failed", "n_transits": 0}
+        lcc = sr[:max_sectors].download_all()
+        if lcc is None or len(lcc) == 0:
+            return {"status": "download_failed", "n_transits": 0}
     lc = lcc.stitch().remove_nans()
     t = np.asarray(lc.time.value, dtype=float)
     from astropy.time import Time
@@ -245,8 +247,8 @@ def analyze_ttv_from_tic(tic_id: str, max_sectors: int = 8, plot_path: str = Non
         return {"status": "download_failed", "n_transits": 0}
     lc = lcc.stitch().remove_nans().normalize()
     flat = lc.flatten(window_length=401)
-    bls = flat.to_periodogram(method="bls", period=np.linspace(1.0, 25.0, 4000))
+    bls = flat.to_periodogram(method="bls", period=np.linspace(1.0, 25.0, 4000), frequency_factor=500)
     p_d = float(bls.period_at_max_power.value)
     t0_d = float(bls.transit_time_at_max_power.value)
     dur_d = max(0.04, float(bls.duration_at_max_power.value))
-    return analyze_ttv(tic_id, p_d, t0_d, dur_d, max_sectors=max_sectors, plot_path=plot_path)
+    return analyze_ttv(tic_id, p_d, t0_d, dur_d, max_sectors=max_sectors, plot_path=plot_path, preloaded_lcc=lcc)

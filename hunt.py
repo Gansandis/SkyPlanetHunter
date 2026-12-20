@@ -12,7 +12,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from sky_hunter import SkyPlanetHunter
+from sky_hunter import SkyPlanetHunter, normalize_2ch
 from mpc_reporter import build_mpc_report
 
 
@@ -204,6 +204,7 @@ def run_blind_hunt(
     step = 200
     candidates = []
     unk_idx = 1
+    known_idx = 1
 
     print("กำลังรัน GPU Blind Shift-and-Stack + RealBogusNet ...")
     for y0 in range(0, max(1, H - tile_size + 1), 128):
@@ -236,10 +237,8 @@ def run_blind_hunt(
             if float(np.mean(np.abs(p_med) < 1e-7)) > 0.15:
                 continue
 
-            # Normalize patch
-            p_med_n = (p_med - np.mean(p_med)) / (np.std(p_med) + 1e-6)
-            p_mean_n = (p_mean - np.mean(p_mean)) / (np.std(p_mean) + 1e-6)
-            inp = torch.tensor(np.stack([p_med_n, p_mean_n])[None, ...], dtype=torch.float32, device=hunter.device)
+            # Normalize patch ให้ตรงกับตอนเทรน RealBogusNet
+            inp = torch.tensor(normalize_2ch(p_med, p_mean)[None, ...], dtype=torch.float32, device=hunter.device)
 
             with torch.no_grad():
                 prob = float(torch.sigmoid(hunter.model(inp)).item())
@@ -262,10 +261,14 @@ def run_blind_hunt(
                 continue
             seen_coords.append((ras[0], decs[0]))
             match = match_known_object(ras[0], decs[0], known_list, max_sep_arcsec=25.0)
-            status = f"KNOWN ({match['name']})" if match else "UNKNOWN CANDIDATE"
-            desig = f"SPH{unk_idx:03d}" if not match else f"K{unk_idx:04d}"
-            if not match:
+            known_name = match["name"] if match else None
+            status = f"KNOWN ({known_name})" if known_name else "UNKNOWN CANDIDATE"
+            if not known_name:
+                desig = f"SPH{unk_idx:03d}"
                 unk_idx += 1
+            else:
+                desig = f"K{known_idx:04d}"
+                known_idx += 1
 
             plate_path = os.path.join(out_dir, f"{desig}_plate.png")
             single_crop = tile[0, cy_loc - 30:cy_loc + 30, cx_loc - 30:cx_loc + 30]
@@ -282,6 +285,9 @@ def run_blind_hunt(
             cand = {
                 "desig": desig,
                 "status": status,
+                "known_name": known_name,
+                "ra": ras[0],
+                "dec": decs[0],
                 "snr": snr,
                 "ai_prob": prob,
                 "vx": vx,
@@ -291,6 +297,7 @@ def run_blind_hunt(
                 "decs": decs,
                 "band": band,
                 "plate_path": plate_path,
+                "vet_image": plate_path,
             }
             candidates.append(cand)
             print(f"  [พบวัตถุ] {status} | RA={ras[0]:.5f}, Dec={decs[0]:.5f} | SNR={snr:.1f} | AI={prob*100:.1f}%")

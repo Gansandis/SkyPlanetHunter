@@ -86,11 +86,13 @@ class SkyPlanetHunter:
                 clusters.append([r])
             else:
                 clusters[-1].append(r)
+        if not clusters:
+            return None, None, None
         visit = max(clusters, key=len)[:max_frames]
 
-        ref_hdul = fits.open(visit[0]["access_url"])
-        ref_data = ref_hdul[0].data.astype(np.float32)
-        ref_wcs = WCS(ref_hdul[0].header)
+        with fits.open(visit[0]["access_url"]) as ref_hdul:
+            ref_data = ref_hdul[0].data.astype(np.float32)
+            ref_wcs = WCS(ref_hdul[0].header)
         px_c, py_c = ref_wcs.world_to_pixel(pos)
         cx = int(np.clip(round(float(px_c)), half_size, ref_data.shape[1] - half_size))
         cy = int(np.clip(round(float(py_c)), half_size, ref_data.shape[0] - half_size))
@@ -149,7 +151,7 @@ class SkyPlanetHunter:
         good['score'] = good['n_frames'] + good['band'].map(lambda b: band_rank.get(b, 0) * 2)
         if good.empty:
             print('ไม่พบชุดเฟรม DECam ที่ซ้อนทับเพียงพอในพิกัดนี้')
-            return None, None, None
+            return None, None, None, None
         top = good.sort_values(['score', 'n_frames'], ascending=False).iloc[0]
 
         visit_df = df[(df["night_id"] == top["night_id"]) & (df["band"] == top["band"])].sort_values("mjd")
@@ -170,6 +172,8 @@ class SkyPlanetHunter:
         tasks = [(i, row["url"], row["mjd"]) for i, row in visit_df.iterrows()]
         with ThreadPoolExecutor(max_workers=4) as ex:
             loaded = sorted([x for x in ex.map(_dl, tasks) if x is not None], key=lambda x: x[3])
+        if not loaded:
+            return None, None, None, None
 
         ref_img, ref_wcs = loaded[0][1], loaded[0][2]
         pos = SkyCoord(ra=ra_deg * u.deg, dec=dec_deg * u.deg, frame="icrs")
@@ -227,8 +231,8 @@ class SkyPlanetHunter:
                 for vy in vy_vals:
                     if abs(vx.item()) < min_speed and abs(vy.item()) < min_speed:
                         continue
-                    dx = (vx * dt_t) * (2.0 / w)
-                    dy = (vy * dt_t) * (2.0 / h)
+                    dx = (vx * dt_t) * (2.0 / max(w - 1, 1))
+                    dy = (vy * dt_t) * (2.0 / max(h - 1, 1))
                     grid = torch.stack([bx.unsqueeze(0) + dx.view(n_f, 1, 1), by.unsqueeze(0) + dy.view(n_f, 1, 1)], dim=-1)
                     st = F.grid_sample(ft.unsqueeze(1), grid, mode="bilinear", padding_mode="zeros", align_corners=True).squeeze(1).median(dim=0).values
                     snr = st[border:-border, border:-border].max().item() / stack_noise

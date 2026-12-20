@@ -1,7 +1,7 @@
 import os
 import json
 import datetime
-from ttv_hunter import analyze_ttv_from_tic
+from ttv_hunter import analyze_ttv, analyze_ttv_from_tic, fetch_known_planet_ephem
 from orbit_linker import scan_ztf_moving_candidates
 from notifier import send_alert
 
@@ -48,7 +48,26 @@ def main():
     print(f"[DeepHunter/TTV] กำลังวัดการแกว่งวงโคจร O-C ของ {name} ({tic}) ...")
     try:
         plot_p = f"/tmp/ttv_{idx}_{ts}.png"
-        res = analyze_ttv_from_tic(tic, max_sectors=6, plot_path=plot_p)
+        res = None
+        try:
+            ephems = sorted(fetch_known_planet_ephem(name), key=lambda x: x["period_d"])
+            for ep in ephems:
+                cand_res = analyze_ttv(
+                    tic,
+                    period_d=ep["period_d"],
+                    t0_btjd=ep["t0_btjd"],
+                    dur_d=ep["dur_d"],
+                    max_sectors=6,
+                    plot_path=plot_p,
+                )
+                if cand_res.get("status") == "ok":
+                    res = cand_res
+                    if cand_res.get("is_ttv_candidate"):
+                        break
+        except Exception:
+            res = None
+        if res is None:
+            res = analyze_ttv_from_tic(tic, max_sectors=6, plot_path=plot_p)
         print(f"  -> ผลลัพธ์: {res}")
         if res.get("is_ttv_candidate") and tic not in st.get("alerted_ttv", []):
             st.setdefault("alerted_ttv", []).append(tic)
