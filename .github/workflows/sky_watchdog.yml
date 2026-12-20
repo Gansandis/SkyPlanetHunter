@@ -28,9 +28,10 @@ jobs:
         run: |
           pip install -q numpy scipy matplotlib astropy astroquery lightkurve requests
 
-      - name: Run Hourly Archive Sweep (5 stars/run)
+      - name: Run Hourly Archive Sweep (10 stars/run)
         env:
-          SWEEP_BATCH: "5"
+          SWEEP_BATCH: "10"
+          SWEEP_MAX_SEC: "1080"
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
