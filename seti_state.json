@@ -44,10 +44,11 @@
     "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57804_72929_PROXCEN_S_mid.h5",
     "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57804_72589_PROXCEN_R_mid.h5",
     "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57805_66629_PROXCEN_S_mid.h5",
-    "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57805_66971_PROXCEN_R_mid.h5"
+    "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57805_66971_PROXCEN_R_mid.h5",
+    "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57805_67312_PROXCEN_S_mid.h5"
   ],
-  "total_hits": 225,
-  "last_file": "Parkes_57805_66629_PROXCEN_S_mid.h5",
+  "total_hits": 245,
+  "last_file": "Parkes_57805_67312_PROXCEN_S_mid.h5",
   "skipped": [],
-  "total_on_only": 0
+  "total_on_only": 3
 }
