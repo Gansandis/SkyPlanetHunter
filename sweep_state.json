@@ -1,7 +1,7 @@
 {
   "grid_index": 183,
-  "total_scanned": 1681,
-  "total_alerts": 51,
+  "total_scanned": 1691,
+  "total_alerts": 52,
   "scanned_tics": [
     267092394,
     267081424,
@@ -1683,9 +1683,19 @@
     273650690,
     394136667,
     38822853,
-    38807284
+    38807284,
+    39017249,
+    39017455,
+    39047815,
+    38965917,
+    38965946,
+    39018881,
+    39068993,
+    38964462,
+    39017178,
+    39018879
   ],
-  "last_run_utc": "2026-12-20 10:47 UTC",
+  "last_run_utc": "2026-12-20 11:13 UTC",
   "seen_ztf_oids": [
     "ZTF26acmrapr",
     "ZTF26acmrakt",
@@ -1892,7 +1902,8 @@
     "ZTF18abyoftw",
     "ZTF18aaaatyw",
     "ZTF19aafdgvy",
-    "ZTF17aacrczw"
+    "ZTF17aacrczw",
+    "ZTF19aakqvvf"
   ],
   "last_heartbeat_date": "2026-12-20"
 }
