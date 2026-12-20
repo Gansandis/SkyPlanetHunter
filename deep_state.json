@@ -1,10 +1,11 @@
 {
-  "ttv_index": 4,
+  "ttv_index": 5,
   "alerted_ttv": [
     "TIC 55652896",
     "TIC 102264230",
     "TIC 284475976",
-    "TIC 467179528"
+    "TIC 467179528",
+    "TIC 259377017"
   ],
   "alerted_oids": []
 }
