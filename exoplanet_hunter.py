@@ -49,6 +49,7 @@ class ExoplanetHunter:
             "period_days": period,
             "t0": t0,
             "duration_hr": duration * 24.0,
+            "duration_hours": duration * 24.0,
             "depth": depth,
             "max_power": max_power,
             "rp_over_rstar": rp_over_rstar,
@@ -69,7 +70,7 @@ class ExoplanetHunter:
     def save_transit_plot(lc, res, target_name, out_path="exoplanet_transit.png"):
         """Save a clean dark-mode phase-folded transit light curve."""
         folded = lc.fold(period=res["period_days"], epoch_time=res["t0"])
-        phase_hr = folded.phase.value * 24.0
+        phase_hr = folded.time.value * 24.0
         flux = folded.flux.value
 
         # ซูมรอบจุดที่ดาวเคราะห์ตัดหน้าดาวฤกษ์ (±2.5 เท่าของระยะเวลา Transit)
@@ -84,7 +85,7 @@ class ExoplanetHunter:
             in_b = (ph_z >= b0) & (ph_z < b1)
             if np.any(in_b):
                 bin_x.append(0.5 * (b0 + b1))
-                bin_y.append(np.median(fl_z[in_b]))
+                bin_y.append(np.nanmedian(fl_z[in_b]))
 
         plt.rcParams.update({"font.family": "sans-serif"})
         fig, ax = plt.subplots(figsize=(9.5, 5.2))
@@ -111,5 +112,5 @@ class ExoplanetHunter:
 
         plt.tight_layout()
         plt.savefig(out_path, dpi=180, facecolor="#06080f")
-        plt.show()
+        plt.close(fig)
         return out_path

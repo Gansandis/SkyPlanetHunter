@@ -27,6 +27,7 @@ from identifier import identify_sky_object
 from discovery_engine import (
     get_star_profile,
     query_nasa_known_planets,
+    check_nasa_archive,
     classify_planet_type,
     estimate_teq_hz,
 )
@@ -142,19 +143,18 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
             img_path = download_legacy_cutout(float(ra), float(dec), os.path.join(alerts_dir, img_name))
             raw_img = "https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/" + img_name
             alerce_url = "https://alerce.online/object/" + oid
-            msg = (
-                f"- **🚨 [ZTF UNCATALOGUED] `{oid}`** (`{t_str} UTC`)\n"
-                f"  ↳ พิกัด `RA={ra:.4f}, Dec={dec:.4f}` | {ident['summary']}\n"
-                f"  ↳ ดูภาพสด ZTF: {alerce_url}\n\n"
-                f"[{raw_img}]"
-            )
-            found_alerts.append(msg)
+            msg_lines = [
+                f"- **🚨 [ZTF UNCATALOGUED] `{oid}`** (`{t_str} UTC`)",
+                f"  ↳ พิกัด `RA={ra:.4f}, Dec={dec:.4f}` | {ident['summary']}",
+                f"  ↳ ดูภาพสด ZTF: {alerce_url}",
+            ]
             state["total_alerts"] += 1
             try:
                 import requests as _rq
                 _dets = _rq.get(f'https://api.alerce.online/ztf/v1/objects/{oid}/detections', timeout=10)
                 _prbs = _rq.get(f'https://api.alerce.online/ztf/v1/objects/{oid}/probabilities', timeout=10)
                 _parts = []
+                _last = None
                 if _dets.ok and _dets.json():
                     _last = max(_dets.json(), key=lambda x: x.get('mjd', 0))
                     _rb = _last.get('rb')
@@ -162,41 +162,44 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     _tag = ''
                     if _drb is not None:
                         _tag = ' ✅ [High-Conf Real]' if _drb >= 0.9 else (' ⚠️ [Likely Bogus?]' if _drb < 0.2 else '')
-                    _parts.append(f'rb={_rb:.2f} | drb={_drb:.4f}{_tag}' if _drb is not None else f'rb={_rb:.2f}')
+                    if _rb is not None:
+                        _parts.append(f'rb={_rb:.2f} | drb={_drb:.4f}{_tag}' if _drb is not None else f'rb={_rb:.2f}')
                 if _prbs.ok and _prbs.json():
                     _top = max(_prbs.json(), key=lambda x: x.get('probability', 0))
                     _parts.append(f"AI={_top.get('class_name')} ({_top.get('probability',0)*100:.1f}%)")
                 if _parts:
                     # Auto-Tag: SkyBoT (Asteroid) & WISeREP (SN/TNS) [non-destructive]
-                    _ld = locals().get('_last')
-                    _ra_v = _ld.get('ra') if isinstance(_ld, dict) else None
-                    _dec_v = _ld.get('dec') if isinstance(_ld, dict) else None
-                    _mjd_v = _ld.get('mjd') if isinstance(_ld, dict) else None
+                    _ra_v = _last.get('ra') if isinstance(_last, dict) else None
+                    _dec_v = _last.get('dec') if isinstance(_last, dict) else None
+                    _mjd_v = _last.get('mjd') if isinstance(_last, dict) else None
                     if _ra_v is not None and _dec_v is not None and _mjd_v is not None:
                         try:
                             _sb_r = _rq.get('https://ssp.imcce.fr/webservices/skybot/api/conesearch.php', params={
-                                'TIME': f'{float(_mjd_v) + 2400000.5:.6f}',
-                                'RA': f'{float(_ra_v):.6f}',
-                                'DEC': f'{float(_dec_v):.6f}',
-                                'SR': '0.02', 'VERB': '2', 'RESPONSEFORMAT': 'text',
+                                '-ep': f'{float(_mjd_v) + 2400000.5:.6f}',
+                                '-ra': f'{float(_ra_v):.6f}',
+                                '-dec': f'{float(_dec_v):.6f}',
+                                '-rs': '15', '-mime': 'text', '-output': 'object',
                             }, timeout=8)
                             if _sb_r.status_code == 200:
-                                _sb_lines = [ln.strip() for ln in _sb_r.text.splitlines() if ln.strip() and not ln.startswith('#')]
-                                _sb_hit = None
-                                for _ln in _sb_lines:
-                                    _cols = [c.strip() for c in _ln.split('|')]
-                                    if len(_cols) >= 8:
-                                        try:
-                                            _cd = float(_cols[7])
-                                        except Exception:
-                                            _cd = 999.0
-                                        if _cd <= 15.0 and (_sb_hit is None or _cd < _sb_hit[0]):
-                                            _sb_hit = (_cd, _cols[0], _cols[1])
-                                if _sb_hit is not None:
-                                    _lbl = f'{_sb_hit[1]} {_sb_hit[2]}'.strip() if _sb_hit[1] != '-' else _sb_hit[2]
-                                    _parts.append(f'🪨 [Asteroid: {_lbl} ({_sb_hit[0]:.1f}")]')
-                                else:
+                                if 'No solar system object' in _sb_r.text:
                                     _parts.append('✨ [No Asteroid Match]')
+                                else:
+                                    _sb_lines = [ln.strip() for ln in _sb_r.text.splitlines() if ln.strip() and not ln.startswith('#')]
+                                    _sb_hit = None
+                                    for _ln in _sb_lines:
+                                        _cols = [c.strip() for c in _ln.split('|')]
+                                        if len(_cols) >= 8:
+                                            try:
+                                                _cd = float(_cols[7])
+                                            except Exception:
+                                                _cd = 999.0
+                                            if _cd <= 15.0 and (_sb_hit is None or _cd < _sb_hit[0]):
+                                                _sb_hit = (_cd, _cols[0], _cols[1])
+                                    if _sb_hit is not None:
+                                        _lbl = f'{_sb_hit[1]} {_sb_hit[2]}'.strip() if _sb_hit[1] != '-' else _sb_hit[2]
+                                        _parts.append(f'🪨 [Asteroid: {_lbl} ({_sb_hit[0]:.1f}")]')
+                                    else:
+                                        _parts.append('✨ [No Asteroid Match]')
                         except Exception:
                             pass
                         try:
@@ -218,9 +221,13 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                                         _parts.append(f'🏷️ [WISeREP: {_w_info}]')
                         except Exception:
                             pass
-                    msg += '\n- ALeRCE Vetting (alerce_meta_note): ' + ' | '.join(_parts)
+                    msg_lines.append('  ↳ ALeRCE Vetting: ' + ' | '.join(_parts))
             except Exception:
                 pass
+            if img_path:
+                msg_lines.append(f"\n![{oid}]({raw_img})")
+            msg = "\n".join(msg_lines)
+            found_alerts.append(msg)
             send_alert(f"☄️ [ZTF Real-Time Alert] {oid}", msg, image_path=img_path)
 
     # --- 2) กวาดคลัง NASA TESS ต่อจากจุดเดิม + ยืนยันซ้ำ Multi-Sector ---
@@ -286,7 +293,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 res = eh.search_transit_bls(lc, min_period=0.8, max_period=15.0)
                 p = float(res["period_days"])
                 t0 = res["t0"]
-                dur_d = float(res.get("duration_hours", 1.5)) / 24.0
+                dur_d = float(res.get("duration_hr", res.get("duration_hours", 1.5))) / 24.0
                 is_clean, snr, folded = check_transit_flatness(lc, p, t0, dur_d)
                 run_summary.append((float(snr), star, float(p), bool(is_clean), profile, folded, lc, t0))
                 # ตรวจของแปลกแบบไม่เป็นคาบ (Microlensing / Flare / Deep Asymmetric Dip)
@@ -439,7 +446,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     msg = (
                         f"- **🚨 [NEW TESS CANDIDATE | {n_sec} Sectors] `{star}`** ({profile['star_type']}, กลุ่มดาว `{profile['constellation']}`, ห่าง `{dist_s}`)\n"
                         f"  ↳ คาบ `{p:.4f}` วัน (`SNR={snr:.1f}`) | **{ptype}** (`~{r_earth:.2f} R_earth`) | อุณหภูมิ `{teq_k:.0f} K` → **{hz}**\n"
-                        f"\n[https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/{img_name}]"
+                        f"\n![{star}](https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/{img_name})"
                     )
                     found_alerts.append(msg)
                     alert_title = f'{flag_tag}🌟 [Eclipsing Binary] {star}' if r_earth > 25.0 else f'{flag_tag}🪐 [TESS Candidate] {star}'

@@ -23,15 +23,18 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: |
-          pip install -q numpy scipy matplotlib astropy astroquery lightkurve requests
+          pip install -q numpy scipy matplotlib astropy astroquery lightkurve requests Pillow
 
       - name: Run Hourly Archive Sweep (10 stars/run)
+        timeout-minutes: 17
         env:
           SWEEP_BATCH: "10"
-          SWEEP_MAX_SEC: "1080"
+          SWEEP_MAX_SEC: "900"
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -44,6 +47,7 @@ jobs:
           python3 archive_sweeper.py
 
       - name: Run Deep Discovery (TTV + Orbit Linker)
+        timeout-minutes: 5
         continue-on-error: true
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
@@ -57,6 +61,7 @@ jobs:
         run: python3 deep_hunter.py
 
       - name: Save Sweep Progress & Alerts
+        if: always()
         run: |
           git config user.name "SkyWatchdog Bot"
           git config user.email "bot@users.noreply.github.com"

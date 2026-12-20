@@ -107,15 +107,21 @@ def query_nasa_known_planets(ra_deg: float, dec_deg: float, tic_id: int = None) 
             pass
 
     if tic_id is not None:
-        q_toi = f"SELECT toi, tid, tfopwg_disp, pl_orbper, pl_rade FROM toi WHERE tid={int(tic_id)}"
         try:
+            tic_num = int(str(tic_id).replace("TIC", "").strip())
+            q_toi = f"SELECT toi, tid, tfopwg_disp, pl_orbper, pl_rade FROM toi WHERE tid={tic_num}"
             r = requests.get(NASA_TAP_URL, params={"query": q_toi, "format": "json"}, timeout=20)
             if r.ok:
                 tois = r.json()
         except Exception:
             pass
 
-    return {"confirmed": confirmed, "tois": tois}
+    return {"confirmed": confirmed, "tois": tois, "toi": tois}
+
+
+def check_nasa_archive(ra_deg: float, dec_deg: float, tic_id=None) -> dict:
+    """Alias for query_nasa_known_planets supporting numeric or 'TIC ...' strings."""
+    return query_nasa_known_planets(ra_deg, dec_deg, tic_id)
 
 
 def match_period_in_nasa(period_days: float, nasa_data: dict, tol: float = 0.025):

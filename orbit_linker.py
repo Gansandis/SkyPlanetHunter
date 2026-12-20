@@ -155,6 +155,15 @@ def fit_and_link_orbit(observations, rho_grid=(0.5, 1.2, 2.2, 3.5, 5.5)):
         except Exception:
             continue
 
+    if best is None:
+        return {
+            "t0_mjd": float(t0),
+            "r0_au": np.zeros(3),
+            "v0_au_day": np.zeros(3),
+            "rms_arcsec": 9999.0,
+            "is_valid_link": False,
+            "elements": {"a_au": np.nan, "e": np.nan, "inc_deg": np.nan, "q_au": np.nan, "orbit_class": "Unlinked"},
+        }
     return best[1]
 
 

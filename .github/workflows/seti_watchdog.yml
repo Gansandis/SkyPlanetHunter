@@ -27,12 +27,15 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: |
           pip install -q numpy matplotlib requests h5py hdf5plugin
 
       - name: Run Hourly SETI Sweep (CPU, 0 GPU)
+        timeout-minutes: 8
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -40,6 +43,7 @@ jobs:
         run: python3 seti_sweeper.py
 
       - name: Save SETI Progress
+        if: always()
         run: |
           git config user.name "SkyWatchdog Bot"
           git config user.email "bot@users.noreply.github.com"

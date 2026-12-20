@@ -2,3 +2,8 @@ __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
 .DS_Store
+.alert_triggered
+decam_sweep_state.json
+hunt_results/
+decam_alerts/
+decam_wide_alerts/

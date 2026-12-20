@@ -12,7 +12,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from sky_hunter import SkyPlanetHunter
+from sky_hunter import SkyPlanetHunter, normalize_2ch
 from exoplanet_hunter import ExoplanetHunter
 from discovery_engine import (
     get_star_profile,
@@ -103,9 +103,7 @@ def hunt_solar_system(telescope, ra_deg, dec_deg, max_frames, v_max):
         if 13 <= cy <= H - 13 and 13 <= cx <= W - 13:
             pm = med_np[cy - 12:cy + 13, cx - 12:cx + 13]
             pn = mean_np[cy - 12:cy + 13, cx - 12:cx + 13]
-            pm = (pm - np.mean(pm)) / (np.std(pm) + 1e-6)
-            pn = (pn - np.mean(pn)) / (np.std(pn) + 1e-6)
-            inp = torch.tensor(np.stack([pm, pn])[None, ...], dtype=torch.float32, device=hunter.device)
+            inp = torch.tensor(normalize_2ch(pm, pn)[None, ...], dtype=torch.float32, device=hunter.device)
             with torch.no_grad():
                 prob = float(torch.sigmoid(hunter.model(inp)).item())
 

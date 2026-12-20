@@ -8,6 +8,9 @@ scipy
 numpy
 pandas
 matplotlib
+Pillow
 requests
+h5py
+hdf5plugin
 torch
 gradio

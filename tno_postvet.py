@@ -65,9 +65,24 @@ def skybot_check(ra, dec, mjd0, radius=60):
         return "ERR"
 
 
+try:
+    from kaggle_secrets import UserSecretsClient as _USC
+    _sc = _USC()
+    for _k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+        if not os.environ.get(_k):
+            try:
+                _v = _sc.get_secret(_k)
+                if _v:
+                    os.environ[_k] = _v
+            except Exception:
+                pass
+except Exception:
+    pass
+
+
 def send_tg_photo(png_path, caption):
     tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.environ.get("TELEGRAM_CHAT_ID", "-1006075645389").strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "-1006075645389").strip() or "-1006075645389"
     if not tok:
         print("[TG SKIP] TELEGRAM_BOT_TOKEN not set\n" + caption)
         return False
@@ -85,7 +100,7 @@ def send_tg_photo(png_path, caption):
 
 def send_tg_text(text):
     tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.environ.get("TELEGRAM_CHAT_ID", "-1006075645389").strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "-1006075645389").strip() or "-1006075645389"
     if not tok:
         print("[TG SKIP] TELEGRAM_BOT_TOKEN not set\n" + text)
         return False
