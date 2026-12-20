@@ -22,6 +22,7 @@ SETI_TOPIC_ID = int(os.environ.get("TG_TOPIC_SETI", "6"))
 # Open Breakthrough Listen archive index URLs (real .h5 files)
 SEED_INDICES = [
     "http://" + "blpd14.ssl.berkeley.edu/voyager_2020/single_coarse_channel/",
+    "http://" + "blpd0.ssl.berkeley.edu/parkes_testing/",
 ]
 FALLBACK_H5 = [
     "http://" + "blpd14.ssl.berkeley.edu/voyager_2020/single_coarse_channel/single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5",
@@ -36,7 +37,7 @@ def _load_state() -> dict:
                 return json.load(f)
         except Exception:
             pass
-    return {"scanned": [], "total_hits": 0, "last_file": ""}
+    return {"scanned": [], "skipped": [], "total_hits": 0, "last_file": ""}
 
 
 def _save_state(st: dict) -> None:
@@ -212,8 +213,9 @@ def _send_tg_photo(png_path: str, caption: str) -> None:
 def main():
     st = _load_state()
     scanned = set(st.get("scanned", []))
+    skipped = set(st.get("skipped", []))
     urls = _discover_h5_urls()
-    pending = [u for u in urls if u not in scanned]
+    pending = [u for u in urls if u not in scanned and u not in skipped]
     print(f"[SETI 24/7] discovered={len(urls)} | scanned={len(scanned)} | pending={len(pending)}")
     if not pending:
         print("[SETI 24/7] No new .h5 files to scan right now.")
@@ -248,6 +250,8 @@ def main():
             _send_tg_photo(out_png, "\n".join(lines))
     except Exception as e:
         print(f"[SETI 24/7 SKIP] {target}: {e}")
+        st.setdefault("skipped", []).append(target)
+        _save_state(st)
     finally:
         if os.path.isfile(tmp_h5):
             os.remove(tmp_h5)
