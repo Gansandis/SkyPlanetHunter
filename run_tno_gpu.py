@@ -49,7 +49,7 @@ def _build_v13_mask(arr: np.ndarray, bg_med: np.ndarray, bg_mad: np.ndarray):
     else:
         second_min = np.nanmin(arr, axis=0)
     # 1) Static stars + wider halo ring mask
-    static_mask = binary_dilation((second_min - bg_med) > (4.5 * bg_mad), iterations=3)
+    static_mask = binary_dilation((second_min - bg_med) > (3.5 * bg_mad), iterations=5)
     # 2) Non-finite pixels
     bad_mask = ~np.all(np.isfinite(arr), axis=0)
     mask = static_mask | bad_mask
@@ -84,21 +84,37 @@ def _sum_ap_snr_and_dipole(img: np.ndarray, x: float, y: float, r_ap=2.0, r_in=6
     return snr_sum, is_dipole
 
 
-def _vet_candidate(check_m: np.ndarray, t_arr: np.ndarray, c):
+def _vet_candidate(check_m: np.ndarray, raw_arr: np.ndarray, bg_med: np.ndarray, t_arr: np.ndarray, c):
     dt_hr = (t_arr - t_arr[0]) * 24.0
     x0, y0 = float(c.x0), float(c.y0)
     vx, vy = float(c.vx_px_hr), float(c.vy_px_hr)
     sum_snrs = []
     dipoles = 0
+    low_fin = 0
+    raw_static = 0
+    sky_med = float(np.nanmedian(bg_med))
+    sky_rms = 1.4826 * float(np.nanmedian(np.abs(bg_med - sky_med))) + 1e-6
+    h, w = check_m.shape[1], check_m.shape[2]
     for k in range(check_m.shape[0]):
         xk, yk = x0 + vx * dt_hr[k], y0 + vy * dt_hr[k]
+        ix, iy = int(round(xk)), int(round(yk))
+        if 0 <= ix < w and 0 <= iy < h:
+            bx = check_m[k, max(0, iy - 20):min(h, iy + 21), max(0, ix - 20):min(w, ix + 21)]
+            if bx.size == 0 or float(np.mean(np.isfinite(bx))) < 0.85:
+                low_fin += 1
+            if float(bg_med[iy, ix] - sky_med) > 3.5 * sky_rms:
+                raw_static += 1
         s, dip = _sum_ap_snr_and_dipole(check_m[k], xk, yk)
         sum_snrs.append(None if not np.isfinite(s) else round(s, 2))
         if dip:
             dipoles += 1
     valid = [s for s in sum_snrs if s is not None]
-    if not valid:
-        return sum_snrs, "NO_VALID"
+    if len(valid) < 4:
+        return sum_snrs, "FEW_NIGHTS"
+    if low_fin >= 1:
+        return sum_snrs, "EDGE_OR_BLEED"
+    if raw_static >= 1:
+        return sum_snrs, "RAW_STATIC"
     if any(s < -3.0 for s in valid):
         return sum_snrs, "TROUGH"
     if dipoles >= 2:
@@ -129,31 +145,34 @@ def _skybot_tag(ra_deg: float, dec_deg: float, mjd: float, radius_arcsec: float 
         return "SkyBoT: ข้าม (timeout)"
 
 
-def _render_proof_png(check_m: np.ndarray, t_arr: np.ndarray, fname: str, band: str,
+def _render_proof_png(raw_arr: np.ndarray, check_m: np.ndarray, t_arr: np.ndarray, fname: str, band: str,
                       ora: float, odec: float, c, sum_snrs, out_path: str, crop_r: int = 22):
     dt_hr = (t_arr - t_arr[0]) * 24.0
     n = check_m.shape[0]
     x0, y0 = float(c.x0), float(c.y0)
     vx, vy = float(c.vx_px_hr), float(c.vy_px_hr)
-    fig, axes = plt.subplots(1, n, figsize=(2.6 * n, 2.9), facecolor="white")
+    fig, axes = plt.subplots(2, n, figsize=(2.5 * n, 5.2), facecolor="white")
     if n == 1:
-        axes = [axes]
-    for k, ax in enumerate(axes):
+        axes = np.array([[axes[0]], [axes[1]]])
+    for k in range(n):
         xk = x0 + vx * dt_hr[k]
         yk = y0 + vy * dt_hr[k]
         ix, iy = int(round(xk)), int(round(yk))
         x1, x2 = max(0, ix - crop_r), min(check_m.shape[2], ix + crop_r)
         y1, y2 = max(0, iy - crop_r), min(check_m.shape[1], iy + crop_r)
-        cut = check_m[k, y1:y2, x1:x2]
-        fin = cut[np.isfinite(cut)]
-        vmax = float(np.percentile(fin, 99)) if fin.size else 1.0
-        vmin = float(np.percentile(fin, 5)) if fin.size else -1.0
-        ax.imshow(cut, origin="lower", cmap="gray_r", vmin=vmin, vmax=max(vmax, vmin + 1e-3))
-        ax.plot(xk - x1, yk - y1, marker="o", ms=12, mfc="none", mec="#dc2626", mew=1.3)
-        st = "NaN" if sum_snrs[k] is None else f"{sum_snrs[k]:+.1f}"
-        ax.set_title(f"N{k+1} (+{dt_hr[k]/24.0:.1f}d)\nSNR={st}", fontsize=8.5, color="#111111")
-        ax.set_xticks([])
-        ax.set_yticks([])
+        for ri, (lbl, cube) in enumerate((("RAW", raw_arr), ("DIFF", check_m))):
+            ax = axes[ri, k]
+            cut = cube[k, y1:y2, x1:x2]
+            fin = cut[np.isfinite(cut)]
+            vmax = float(np.percentile(fin, 99.0)) if fin.size else 1.0
+            vmin = float(np.percentile(fin, 5.0)) if fin.size else -1.0
+            ax.imshow(cut, origin="lower", cmap="gray_r", vmin=vmin, vmax=max(vmax, vmin + 1e-3))
+            ax.plot(xk - x1, yk - y1, marker="o", ms=11, mfc="none", mec="#dc2626", mew=1.2)
+            st = "NaN" if sum_snrs[k] is None else f"{sum_snrs[k]:+.1f}"
+            ax.set_title(f"{lbl} N{k+1} (+{dt_hr[k]/24.0:.1f}d)\nSNR={st}" if ri == 1 else f"{lbl} N{k+1} (+{dt_hr[k]/24.0:.1f}d)",
+                         fontsize=8.0, color="#111111")
+            ax.set_xticks([])
+            ax.set_yticks([])
     fig.suptitle(
         f"{fname} | RA={ora:.5f}, Dec={odec:+.5f} | stack={float(c.stack_snr):.2f} | band={band}",
         fontsize=9.5, fontweight="bold", color="#111111",
@@ -201,7 +220,7 @@ def main():
     rem = all_fields[max(0, start_field - 1):]
     my_fields = [f for i, f in enumerate(rem) if i % num_workers == worker_id]
     vels = build_velocity_grid(v_min_px_hr=0.08, v_max_px_hr=1.5, v_step_px_hr=0.10, angle_step_deg=15.0)
-    print(f"[run_tno_gpu V13] device={device} | fields={len(my_fields)}/{len(all_fields)} | worker={worker_id}/{num_workers} | vels={len(vels)}")
+    print(f"[run_tno_gpu V14] device={device} | fields={len(my_fields)}/{len(all_fields)} | worker={worker_id}/{num_workers} | vels={len(vels)}")
 
     t_start = time.time()
     n_ok = n_skip = n_dup_crop = n_hits = n_pass = 0
@@ -262,7 +281,7 @@ def main():
                     ora, odec = round(float(sc.ra.deg), 6), round(float(sc.dec.deg), 6)
                 else:
                     ora, odec = float(ra), float(dec)
-                sum_snrs, vet_tag = _vet_candidate(check_m, t_arr, c)
+                sum_snrs, vet_tag = _vet_candidate(check_m, arr, bg_med, t_arr, c)
                 rec = {
                     "field": fname, "ra": ra, "dec": dec,
                     "obj_ra": ora, "obj_dec": odec, "band": band,
@@ -284,21 +303,21 @@ def main():
 
             if passed_alert:
                 passed_alert.sort(key=lambda x: float(x[0].stack_snr), reverse=True)
-                for k_idx, (c, ora, odec, sum_snrs) in enumerate(passed_alert[:3], 1):
+                for k_idx, (c, ora, odec, sum_snrs) in enumerate(passed_alert[:1], 1):
                     n_pass += 1
                     sb = _skybot_tag(ora, odec, float(t_arr[0]))
                     png_path = f"/kaggle/working/tno_v13_{fname}_r{k_idx}.png"
-                    _render_proof_png(check_m, t_arr, fname, band, ora, odec, c, sum_snrs, png_path)
+                    _render_proof_png(arr, check_m, t_arr, fname, band, ora, odec, c, sum_snrs, png_path)
                     vmag = float(np.hypot(c.vx_px_hr, c.vy_px_hr))
                     caption = (
-                        f"🧊 พบผู้ต้องสงสัย TNO (V13 ผ่านกรองภาพ)\n"
+                        f"🧊 พบผู้ต้องสงสัย TNO (V14 ผ่านกรองภาพ)\n"
                         f"• ฟิลด์: {fname} ({band}) #{k_idx}/{len(passed_alert)}\n"
                         f"• พิกัดจริง: RA={ora:.5f}, Dec={odec:+.5f}\n"
                         f"• ความชัด: stack={float(c.stack_snr):.2f}σ | sum={sum_snrs}\n"
                         f"• ความเร็ว: {vmag:.3f} px/ชม. ({c.detected_nights}/{c.in_bounds_nights} คืน)\n"
                         f"• {sb}"
                     )
-                    _send_tg_photo(png_path, caption, f"🧊 [TNO V13] {fname}")
+                    _send_tg_photo(png_path, caption, f"🧊 [TNO V14] {fname}")
                     time.sleep(1.5)
         except Exception as e:
             n_skip += 1
@@ -306,12 +325,12 @@ def main():
 
         if i % 15 == 0 or i == len(my_fields):
             send_alert(
-                f"📊 [TNO V13 Progress] {i}/{len(my_fields)}",
+                f"📊 [TNO V14 Progress] {i}/{len(my_fields)}",
                 f"loaded={n_ok} | dup_skip={n_dup_crop} | skip={n_skip} | hits={n_hits} | pass_photo={n_pass} | {(time.time()-t_start)/60:.1f} min",
                 topic="tno",
             )
 
-    print(f"\n✅ TNO V13 Done: loaded={n_ok} | dup_skip={n_dup_crop} | skip={n_skip} | hits={n_hits} | pass_photo={n_pass} | {(time.time()-t_start)/60:.1f} min")
+    print(f"\n✅ TNO V14 Done: loaded={n_ok} | dup_skip={n_dup_crop} | skip={n_skip} | hits={n_hits} | pass_photo={n_pass} | {(time.time()-t_start)/60:.1f} min")
 
 
 if __name__ == "__main__":
