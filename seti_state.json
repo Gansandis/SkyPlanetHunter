@@ -34,8 +34,9 @@
     "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57809_68171_PROXCEN_R_mid.h5",
     "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57809_67831_PROXCEN_S_mid.h5",
     "http://blpd3.ssl.berkeley.edu/dl2/Parkes_58026_20429_PROXCEN_S_mid.h5",
-    "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57809_67490_PROXCEN_R_mid.h5"
+    "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57809_67490_PROXCEN_R_mid.h5",
+    "http://blpd4.ssl.berkeley.edu/dl2/Parkes_57808_59848_PROXCEN_R_mid.h5"
   ],
-  "total_hits": 130,
-  "last_file": "Parkes_57809_67490_PROXCEN_R_mid.h5"
+  "total_hits": 135,
+  "last_file": "Parkes_57808_59848_PROXCEN_R_mid.h5"
 }
