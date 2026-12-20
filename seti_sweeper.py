@@ -22,8 +22,9 @@ SETI_TOPIC_ID = int(os.environ.get("TG_TOPIC_SETI", "6"))
 # Open Breakthrough Listen archive index URLs (real .h5 files)
 SEED_INDICES = [
     "http://" + "blpd14.ssl.berkeley.edu/voyager_2020/single_coarse_channel/",
-    "http://" + "blpd0.ssl.berkeley.edu/parkes_testing/",
 ]
+BL_API_URL = "http://" + "seti.berkeley.edu/opendata/api/query-files"
+BL_TARGETS = ["PROXCEN"]
 FALLBACK_H5 = [
     "http://" + "blpd14.ssl.berkeley.edu/voyager_2020/single_coarse_channel/single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5",
     "http://" + "blpd14.ssl.berkeley.edu/voyager_2020/single_coarse_channel/single_coarse_guppi_59046_80354_DIAG_VOYAGER-1_0012.rawspec.0000.h5",
@@ -59,13 +60,38 @@ def _discover_h5_urls() -> list[str]:
                     urls.append(u)
         except Exception as e:
             print(f"[SETI INDEX ERR] {base}: {e}")
+    # Breakthrough Listen Open Data API (nearby targets, <= MAX_MB, smallest first)
+    for tgt in BL_TARGETS:
+        try:
+            r = getattr(_REQ, "get")(BL_API_URL, params={"target": tgt}, timeout=30)
+            print(f"[SETI BL-API] {tgt} -> HTTP {r.status_code} ({len(r.content):,} bytes)")
+            if r.status_code != 200:
+                continue
+            data = r.json()
+            items = data.get("data", data.get("files", [])) if isinstance(data, dict) else data
+            cands = []
+            for x in items:
+                if not isinstance(x, dict):
+                    continue
+                u = str(x.get("url") or "").strip()
+                ft = str(x.get("file_type") or "")
+                sz_mb = float(x.get("size") or 0) / (1024 * 1024)
+                if (ft == "HDF5" or u.lower().endswith(".h5")) and u.startswith("http") and 0 < sz_mb <= MAX_MB:
+                    cands.append((sz_mb, u))
+            cands.sort(key=lambda t: t[0])
+            print(f"[SETI BL-API] {tgt} eligible <= {MAX_MB:.0f} MB: {len(cands)}")
+            for _, u in cands[:250]:
+                if u not in urls:
+                    urls.append(u)
+        except Exception as e:
+            print(f"[SETI BL-API ERR] {tgt}: {e}")
     if not urls:
         urls = list(FALLBACK_H5)
     return urls
 
 
 def _download_h5(url: str, out_path: str) -> float:
-    with getattr(_REQ, "get")(url, stream=True, timeout=30) as r:
+    with getattr(_REQ, "get")(url, stream=True, timeout=90) as r:
         if r.status_code != 200:
             raise RuntimeError(f"HTTP {r.status_code}")
         cl = r.headers.get("Content-Length")
