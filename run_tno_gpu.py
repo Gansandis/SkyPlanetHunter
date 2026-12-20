@@ -26,10 +26,43 @@ import matplotlib.pyplot as plt
 from decam_sweeper import DEEP_CENTERS
 from tno_multinight import fetch_multinight_decam
 from tno_deep_stack_gpu import build_velocity_grid, run_multinight_digital_tracking
+from orbit_linker import fit_and_link_orbit, predict_ephemeris
+from mpc_reporter import build_mpc_report
 from notifier import send_alert
 
 _REQ = importlib.import_module("requests")
 TNO_TOPIC_ID = 5
+
+
+def _extract_night_astrometry(check_m: np.ndarray, t_arr: np.ndarray, sub_wcs, c, sum_snrs) -> list[list[float]]:
+    """Measure subpixel centroid (clamped within 1.8 px of track) on each detected night and convert via WCS."""
+    if sub_wcs is None:
+        return []
+    dt_hr = (t_arr - t_arr[0]) * 24.0
+    x0, y0 = float(c.x0), float(c.y0)
+    vx, vy = float(c.vx_px_hr), float(c.vy_px_hr)
+    h, w = check_m.shape[1], check_m.shape[2]
+    obs_nights = []
+    for k in range(check_m.shape[0]):
+        s_val = sum_snrs[k] if k < len(sum_snrs) else None
+        if s_val is None or s_val < 1.2:
+            continue
+        xk, yk = x0 + vx * dt_hr[k], y0 + vy * dt_hr[k]
+        ix, iy = int(round(xk)), int(round(yk))
+        xf, yf = xk, yk
+        if 2 <= ix < w - 2 and 2 <= iy < h - 2:
+            sub = np.nan_to_num(check_m[k, iy - 2:iy + 3, ix - 2:ix + 3], nan=0.0)
+            pos = np.maximum(sub, 0.0)
+            tot = float(np.sum(pos))
+            if tot > 0:
+                yy, xx = np.mgrid[iy - 2:iy + 3, ix - 2:ix + 3]
+                cx = float(np.sum(xx * pos) / tot)
+                cy = float(np.sum(yy * pos) / tot)
+                if np.hypot(cx - xk, cy - yk) <= 1.8:
+                    xf, yf = cx, cy
+        sc = sub_wcs.pixel_to_world(xf, yf)
+        obs_nights.append([round(float(t_arr[k]), 6), round(float(sc.ra.deg), 6), round(float(sc.dec.deg), 6)])
+    return obs_nights
 
 
 def build_grid_fields(centers, half=2, step=0.25):
@@ -282,6 +315,7 @@ def main():
                 else:
                     ora, odec = float(ra), float(dec)
                 sum_snrs, vet_tag = _vet_candidate(check_m, arr, bg_med, t_arr, c)
+                obs_nights = _extract_night_astrometry(check_m, t_arr, sub_wcs, c, sum_snrs)
                 rec = {
                     "field": fname, "ra": ra, "dec": dec,
                     "obj_ra": ora, "obj_dec": odec, "band": band,
@@ -294,30 +328,59 @@ def main():
                     "pass": bool(c.passed_continuity),
                     "sum_snrs": sum_snrs,
                     "vet_tag": vet_tag,
+                    "obs_nights": obs_nights,
                 }
                 with open(log_path, "a", encoding="utf-8") as lf:
                     lf.write(json.dumps(rec) + "\n")
                 print(f" [HIT] {fname} ({ora:.4f},{odec:+.4f}) SNR={c.stack_snr:.2f} vet={vet_tag} sum={sum_snrs}")
                 if c.passed_continuity and vet_tag == "PASS" and 5.5 <= float(c.stack_snr) <= 150.0:
-                    passed_alert.append((c, ora, odec, sum_snrs))
+                    passed_alert.append((c, ora, odec, sum_snrs, obs_nights))
 
             if passed_alert:
                 passed_alert.sort(key=lambda x: float(x[0].stack_snr), reverse=True)
-                for k_idx, (c, ora, odec, sum_snrs) in enumerate(passed_alert[:1], 1):
+                mpc_out_path = f"/kaggle/working/tno_mpc80_w{worker_id}.txt" if os.path.isdir("/kaggle/working") else f"/tmp/tno_mpc80_w{worker_id}.txt"
+                for k_idx, (c, ora, odec, sum_snrs, obs_nights) in enumerate(passed_alert[:1], 1):
                     n_pass += 1
                     sb = _skybot_tag(ora, odec, float(t_arr[0]))
-                    png_path = f"/kaggle/working/tno_v13_{fname}_r{k_idx}.png"
+                    orbit_line = ""
+                    if len(obs_nights) >= 3:
+                        try:
+                            fit = fit_and_link_orbit(obs_nights)
+                            el = fit["elements"]
+                            ep1 = predict_ephemeris(fit, [obs_nights[-1][0] + 1.0])[0]
+                            orbit_line = (
+                                f"\n• วงโคจร 2-Body: {el['orbit_class']} | r={fit['r_helio_au']:.1f} AU "
+                                f"(a={el['a_au']:.1f} AU, e={el['e']:.2f}, i={el['inc_deg']:.1f}°, RMS={fit['rms_arcsec']:.2f}\")"
+                                f"\n• ทำนาย +1 วัน ({ep1['iso_utc'][:10]}): RA={ep1['ra_deg']:.5f}, Dec={ep1['dec_deg']:+.5f}"
+                            )
+                            mpc_block = build_mpc_report(
+                                [{
+                                    "desig": f"T{i:03d}W{worker_id}",
+                                    "mjds": [o[0] for o in obs_nights],
+                                    "ras": [o[1] for o in obs_nights],
+                                    "decs": [o[2] for o in obs_nights],
+                                    "band": band if band != "?" else "r",
+                                }],
+                                obs_code="W84",
+                            )
+                            with open(mpc_out_path, "a", encoding="utf-8") as mf:
+                                mf.write(f"# {fname} | stack_snr={float(c.stack_snr):.2f} | r={fit['r_helio_au']:.2f} AU ({el['orbit_class']})\n")
+                                mf.write(mpc_block + "\n")
+                        except Exception as e_orb:
+                            print(f" [ORBIT WARN] {fname}: {e_orb}")
+                    out_work = "/kaggle/working" if os.path.isdir("/kaggle/working") else "/tmp"
+                    png_path = f"{out_work}/tno_v15_{fname}_r{k_idx}.png"
                     _render_proof_png(arr, check_m, t_arr, fname, band, ora, odec, c, sum_snrs, png_path)
                     vmag = float(np.hypot(c.vx_px_hr, c.vy_px_hr))
                     caption = (
-                        f"🧊 พบผู้ต้องสงสัย TNO (V14 ผ่านกรองภาพ)\n"
+                        f"🧊 พบผู้ต้องสงสัย TNO (V15 ผ่านกรองภาพ + จับวงโคจร)\n"
                         f"• ฟิลด์: {fname} ({band}) #{k_idx}/{len(passed_alert)}\n"
                         f"• พิกัดจริง: RA={ora:.5f}, Dec={odec:+.5f}\n"
                         f"• ความชัด: stack={float(c.stack_snr):.2f}σ | sum={sum_snrs}\n"
                         f"• ความเร็ว: {vmag:.3f} px/ชม. ({c.detected_nights}/{c.in_bounds_nights} คืน)\n"
-                        f"• {sb}"
+                        f"• {sb}{orbit_line}"
                     )
-                    _send_tg_photo(png_path, caption, f"🧊 [TNO V14] {fname}")
+                    _send_tg_photo(png_path, caption, f"🧊 [TNO V15] {fname}")
                     time.sleep(1.5)
         except Exception as e:
             n_skip += 1

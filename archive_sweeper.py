@@ -473,8 +473,11 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     except Exception as e_cv:
                         print(f"[CentroidVetter] skip {star}: {e_cv}")
                     print(f"  [!!!] พบผู้ต้องสงสัยยืนยันแล้ว ({n_sec} Sectors): {star} (P={p:.4f}d, SNR={snr:.1f})")
+                    save_state(state)
                 else:
                     print(f"  - {star}: ปกติ (SNR={snr:.1f})")
+                    if scanned_this_run % 5 == 0:
+                        save_state(state)
             except Exception as e:
                 print(f"  - {star}: ข้าม ({e})")
 

@@ -192,6 +192,9 @@ def main() -> None:
             csv_path,
             f"📦 TNO Full Ledger ({total_rows:,} rows | Tier A={tier_counts['A']}, B={tier_counts['B']}, C={tier_counts['C']}, TAGGED={tier_counts['TAGGED']})",
         )
+    mpc_path = WORK_DIR / "tno_tier_a_mpc80.txt"
+    if mpc_path.is_file() and mpc_path.stat().st_size > 0:
+        _send_tg_document(mpc_path, "☄️ IAU MPC 80-Column Report (W84 DECam Tier A Candidates)")
 
     total_min = (time.time() - t0) / 60.0
     done_msg = (
