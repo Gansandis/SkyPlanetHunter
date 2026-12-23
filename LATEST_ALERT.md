@@ -1,8 +1,8 @@
-# 🌌 Sky Planet Hunter — Archive Sweep Report (20261223_0831 UTC)
-- **ความคืบหน้าสะสม:** สแกนไปแล้ว `2491` ดวง | กริดช่องที่ `288/900`
+# 🌌 Sky Planet Hunter — Archive Sweep Report (20261223_0901 UTC)
+- **ความคืบหน้าสะสม:** สแกนไปแล้ว `2501` ดวง | กริดช่องที่ `289/900`
 
 ## 🚨 รายการผู้ต้องสงสัยที่ผ่านด่านคัดกรองระดับ NASA (รอตรวจด้วยตาเปล่า)
-- **🚨 [NEW TESS CANDIDATE | 1 Sectors] `TIC 468398465`** (ดาวฤกษ์คล้ายดวงอาทิตย์ (G-type), กลุ่มดาว `Camelopardalis`, ห่าง `711.1 ปีแสง`)
-  ↳ คาบ `5.6318` วัน (`SNR=14.8`) | **ดาวเคราะห์ก๊าซยักษ์ (Jupiter-like)** (`~10.02 R_earth`) | อุณหภูมิ `1096 K` → **ร้อนเกินไป (Inner Zone)**
+- **🚨 [NEW TESS CANDIDATE | 1 Sectors] `TIC 310840132`** (ดาวฤกษ์คล้ายดวงอาทิตย์ (G-type), กลุ่มดาว `Camelopardalis`, ห่าง `717.9 ปีแสง`)
+  ↳ คาบ `4.9273` วัน (`SNR=10.3`) | **ดาวเคราะห์ก๊าซยักษ์ (Jupiter-like)** (`~8.13 R_earth`) | อุณหภูมิ `1087 K` → **ร้อนเกินไป (Inner Zone)**
 
-![TIC 468398465](https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/sweep_468398465_20261223_0831.png)
+![TIC 310840132](https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/sweep_310840132_20261223_0901.png)
