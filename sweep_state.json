@@ -1,7 +1,7 @@
 {
   "grid_index": 278,
-  "total_scanned": 2417,
-  "total_alerts": 171,
+  "total_scanned": 2422,
+  "total_alerts": 173,
   "scanned_tics": [
     267092394,
     267081424,
@@ -2419,9 +2419,14 @@
     302618307,
     403915184,
     398184792,
-    403948351
+    403948351,
+    357679288,
+    357680178,
+    357679660,
+    420539671,
+    420537686
   ],
-  "last_run_utc": "2026-12-23 04:14 UTC",
+  "last_run_utc": "2026-12-23 04:40 UTC",
   "seen_ztf_oids": [
     "ZTF26acmrapr",
     "ZTF26acmrakt",
