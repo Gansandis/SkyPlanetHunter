@@ -1,8 +1,8 @@
-# 🌌 Sky Planet Hunter — Archive Sweep Report (20261224_0231 UTC)
-- **ความคืบหน้าสะสม:** สแกนไปแล้ว `2797` ดวง | กริดช่องที่ `327/900`
+# 🌌 Sky Planet Hunter — Archive Sweep Report (20261224_0301 UTC)
+- **ความคืบหน้าสะสม:** สแกนไปแล้ว `2807` ดวง | กริดช่องที่ `328/900`
 
 ## 🚨 รายการผู้ต้องสงสัยที่ผ่านด่านคัดกรองระดับ NASA (รอตรวจด้วยตาเปล่า)
-- **🚨 [NEW TESS CANDIDATE | 1 Sectors] `TIC 232541374`** (ดาวแคระสีส้ม (K-type), กลุ่มดาว `Ursa Minor`, ห่าง `734.1 ปีแสง`)
-  ↳ คาบ `5.8221` วัน (`SNR=11.4`) | **ดาวเคราะห์ก๊าซขนาดเนปจูน (Neptune-like)** (`~5.33 R_earth`) | อุณหภูมิ `970 K` → **ร้อนเกินไป (Inner Zone)**
-
-![TIC 232541374](https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/sweep_232541374_20261224_0231.png)
+- **🚨 [ZTF UNCATALOGUED] `ZTF26aclwyex`** (`2026-12-24 02:20 UTC`)
+  ↳ พิกัด `RA=11.7250, Dec=-5.7802` | ไม่พบใน SkyBoT, NASA NED และ MAST TIC (กลุ่มดาว Cetus) — อาจเป็นวัตถุจางมากหรือผู้ต้องสงสัยใหม่!
+  ↳ ดูภาพสด ZTF: https://alerce.online/object/ZTF26aclwyex
+  ↳ ALeRCE Vetting: rb=0.50 | drb=0.9792 ✅ [High-Conf Real] | AI=bogus (93.2%)
