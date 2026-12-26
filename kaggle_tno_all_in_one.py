@@ -5,7 +5,7 @@ kaggle_tno_all_in_one.py
 Single-command / Single-cell Kaggle T4x2 end-to-end runner:
   1) Auto-loads TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID from Kaggle Secrets (fallback HQ -1006075645389)
   2) Auto-detects dual T4 GPUs (launches 2 parallel workers on cuda:0 & cuda:1, or 1 worker if 1 GPU)
-  3) Runs run_tno_gpu.py V14 across all fields -> /kaggle/working/tno_hits_w*.jsonl
+  3) Runs run_tno_gpu.py V15 across all fields -> /kaggle/working/tno_hits_w*.jsonl
   4) Runs tno_postvet.py (DISCOVER, never silently skip: keeps ALL rows Tier A/B/C/TAGGED in CSV + DR10 Top 8)
   5) Uploads tno_postvet_all.csv (.zip if large) + sends final TG DONE summary to Telegram Topic TNO=5
 """
@@ -196,13 +196,21 @@ def main() -> None:
     if mpc_path.is_file() and mpc_path.stat().st_size > 0:
         _send_tg_document(mpc_path, "☄️ IAU MPC 80-Column Report (W84 DECam Tier A Candidates)")
 
+    # V15: ledger ของฟิลด์ที่ข้าม (เหตุผลครบ ไม่ข้ามเงียบๆ)
+    n_skip_rows = 0
+    skip_files = sorted(glob.glob(str(WORK_DIR / "tno_skips_w*.jsonl")))
+    for sf in skip_files:
+        with open(sf, "r", encoding="utf-8", errors="ignore") as f_sk:
+            n_skip_rows += sum(1 for _ in f_sk)
+        _send_tg_document(Path(sf), f"📝 TNO V15 skipped-fields ledger ({Path(sf).name})")
+
     total_min = (time.time() - t0) / 60.0
     done_msg = (
-        f"✅ [TG DONE] TNO V14 + Post-Vet จบครบทุกขั้นตอน!\n"
+        f"✅ [TG DONE] TNO V15 + Post-Vet จบครบทุกขั้นตอน!\n"
         f"• เวลารวม: {total_min:.1f} นาที ({total_min / 60.0:.2f} ชม.) | Workers: {num_workers}\n"
         f"• Exit codes: sweep={exit_codes} | postvet={pv_rc}\n"
-        f"• บันทึกครบทุกแถว: {total_rows:,} รายการ (ไม่ตัดทิ้ง)\n"
-        f"• Tiers: A={tier_counts['A']} | B={tier_counts['B']} | C={tier_counts['C']} | TAGGED={tier_counts['TAGGED']}\n"
+        f"• บันทึกครบทุกแถว: {total_rows:,} รายการ (ไม่ตัดทิ้ง) | ฟิลด์ที่ข้าม (มีเหตุผลใน ledger): {n_skip_rows:,}\n"
+        f"• Tiers: A={tier_counts['A']} (implausible-dist={tier_counts['A_IMPLAUSIBLE']}) | B={tier_counts['B']} | C={tier_counts['C']} | TAGGED={tier_counts['TAGGED']}\n"
         f"• Top Tier A ที่ไม่พบใน SkyBoT (NONE): {sb_none_top} รายการ"
     )
     print("\n" + done_msg, flush=True)

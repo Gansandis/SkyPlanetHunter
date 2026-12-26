@@ -28,7 +28,7 @@ def fetch_multinight_decam(
     min_nights: int = 3,
     max_nights: int = 5,
     min_gap_days: float = 0.7,
-    max_span_days: float = 20.0,
+    max_span_days: float = 8.0,
 ):
     """ดึงภาพ DECam 4m ข้าม 3-5 คืนที่ห่างกัน 1-14 วัน เพื่อล่าดาวเคราะห์แคระระยะไกล (TNO)"""
     sia_url = "https://astroarchive.noirlab.edu/api/sia/vohdu"
@@ -87,7 +87,9 @@ def fetch_multinight_decam(
                 if len(picked) >= max_nights:
                     break
             if len(picked) >= min_nights:
-                sc = len(picked) * 10 + band_rank.get(b, 0) * 2
+                # V15: ชุดที่ "แน่นที่สุด" ชนะ — TNO 40 AU เคลื่อน ~290 px/วัน หลุด cutout 1536 px ถ้าห่างหลายวัน
+                span_d = float(mjds_n[np.where(nids == picked[-1])[0][0]] - mjds_n[i])
+                sc = min(len(picked), 4) * 10 + band_rank.get(b, 0) * 2 - span_d * 5.0
                 if sc > best_score:
                     best_score = sc
                     best_cluster = picked
