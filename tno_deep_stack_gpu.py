@@ -5,6 +5,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 import torch
 import torch.nn.functional as F
+from scipy.ndimage import gaussian_filter
 
 @dataclass
 class DeepTrackCandidate:
@@ -110,7 +111,29 @@ def _find_top_peaks(img, threshold, min_dist=8, max_peaks=3):
         work[max(0, py - min_dist):min(h, py + min_dist + 1), max(0, px - min_dist):min(w, px + min_dist + 1)] = -np.inf
     return peaks
 
-def run_multinight_digital_tracking(imgs_np, mjds_np, vel_grid=None, stack_snr_thresh=5.0, drop_top=1, per_night_sigma=1.5, max_empty_in_bounds=0, edge_margin=8, dedup_radius_px=6.0, device=None):
+def _refine_track(sm, dt_hr, x0, y0, vx, vy, dv, edge=4):
+    """V15: ปรับ (x0,y0,vx,vy) ละเอียดขึ้นภายในเซลล์ความเร็ว (เซลล์ quantize ทำให้ตำแหน่งคืนท้ายคลาดได้ ~2 px)"""
+    n, h, w = sm.shape
+    offs = np.linspace(-dv, dv, 9)
+    dpos = np.arange(-1.0, 2.0)
+    VX, VY, DX, DY = np.meshgrid(offs, offs, dpos, dpos, indexing="ij")
+    VX, VY = vx + VX.ravel(), vy + VY.ravel()
+    XS, YS = x0 + DX.ravel(), y0 + DY.ravel()
+    score = np.zeros(VX.shape, dtype=np.float64)
+    valid = np.ones(VX.shape, dtype=bool)
+    for k in range(n):
+        X = np.rint(XS + VX * dt_hr[k]).astype(int)
+        Y = np.rint(YS + VY * dt_hr[k]).astype(int)
+        inb = (X >= edge) & (X < w - edge) & (Y >= edge) & (Y < h - edge)
+        valid &= inb
+        score += np.where(inb, sm[k, np.clip(Y, 0, h - 1), np.clip(X, 0, w - 1)], 0.0)
+    if not valid.any():
+        return x0, y0, vx, vy
+    score = np.where(valid, score, -np.inf)
+    j = int(np.argmax(score))
+    return float(XS[j]), float(YS[j]), float(VX[j]), float(VY[j])
+
+def run_multinight_digital_tracking(imgs_np, mjds_np, vel_grid=None, stack_snr_thresh=5.0, drop_top=1, per_night_sigma=1.5, max_empty_in_bounds=0, edge_margin=8, dedup_radius_px=6.0, device=None, refine_dv=None):
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
     order = np.argsort(mjds_np)
@@ -121,15 +144,50 @@ def run_multinight_digital_tracking(imgs_np, mjds_np, vel_grid=None, stack_snr_t
     dt_hr = torch.from_numpy(((mjds_np - float(mjds_np[0])) * 24.0).astype(np.float32)).to(device)
     vel_grid = vel_grid or build_velocity_grid()
     raw = []
+    sm_cube = None
+    norm_np = None
+    # V15: เซลล์ความเร็วหยาบ (smear 2-5 px) ทำให้พีคหายได้ ~20% -> คัดกรองหยาบที่ 0.8×เกณฑ์ แล้วปรับละเอียด+วัด SNR ใหม่ที่ตำแหน่งดีที่สุด
+    coarse_thr = 0.8 * stack_snr_thresh if refine_dv else stack_snr_thresh
+    dt_np = ((mjds_np - float(mjds_np[0])) * 24.0)
     with torch.no_grad():
         for vx, vy in vel_grid:
-            stack_np = _trimmed_stack_torch(_shift_cube_grid_sample(cube, dt_hr, vx, vy), drop_top=drop_top).detach().cpu().numpy()
-            stack_np[:edge_margin, :] = stack_np[-edge_margin:, :] = stack_np[:, :edge_margin] = stack_np[:, -edge_margin:] = np.nan
+            stack_t = _trimmed_stack_torch(_shift_cube_grid_sample(cube, dt_hr, vx, vy), drop_top=drop_top)
+            stack_t[:edge_margin, :] = stack_t[-edge_margin:, :] = stack_t[:, :edge_margin] = stack_t[:, -edge_margin:] = float("nan")
+            # V15: คัดกรองบน GPU ก่อน (rms จาก subsample 1/9 พิกเซล) — ข้ามการดึง 2.4M px ลง CPU ถ้าไม่มีจุดเกินเกณฑ์
+            sub = stack_t[::3, ::3].reshape(-1)
+            sub = sub[torch.isfinite(sub)]
+            if sub.numel() < 100:
+                continue
+            med_t = torch.median(sub)
+            rms_t = (1.4826 * torch.median(torch.abs(sub - med_t))).clamp(min=1e-6)
+            top_val = torch.where(torch.isfinite(stack_t), stack_t, torch.full_like(stack_t, -1e30)).max()
+            if float(top_val / rms_t) < 0.97 * coarse_thr:
+                continue
+            stack_np = stack_t.detach().cpu().numpy()
             snr_map = stack_np / _robust_rms_2d(stack_np)
-            for px, py, snr_val in _find_top_peaks(snr_map, stack_snr_thresh):
-                ok, p_snrs, in_b, det_n, emp_n, note = check_all_nights_continuity(imgs_np, mjds_np, float(px), float(py), vx, vy, rms_list, detect_sigma=per_night_sigma, max_empty_in_bounds=max_empty_in_bounds, edge_margin=edge_margin // 2)
+            for px, py, snr_val in _find_top_peaks(snr_map, coarse_thr):
+                rvx, rvy = vx, vy
+                if refine_dv:
+                    if sm_cube is None:
+                        sm_cube = np.stack([gaussian_filter(np.nan_to_num(imgs_np[i] / rms_list[i]), 1.5) for i in range(n)]).astype(np.float32)
+                    if norm_np is None:
+                        norm_np = (imgs_np / rms_list.reshape(n, 1, 1)).astype(np.float32)
+                    px, py, rvx, rvy = _refine_track(sm_cube, dt_np, float(px), float(py), vx, vy, float(refine_dv))
+                    vals = []
+                    for k in range(n):
+                        xk = int(round(px + rvx * dt_np[k])); yk = int(round(py + rvy * dt_np[k]))
+                        if 0 <= xk < norm_np.shape[2] and 0 <= yk < norm_np.shape[1]:
+                            vals.append(float(norm_np[k, yk, xk]))
+                    vals = sorted(v for v in vals if math.isfinite(v))
+                    if len(vals) < 3:
+                        continue
+                    keep_n = max(1, len(vals) - drop_top)
+                    snr_val = float(np.mean(vals[:keep_n])) / _robust_rms_2d(stack_np)
+                    if snr_val < 0.95 * stack_snr_thresh:
+                        continue
+                ok, p_snrs, in_b, det_n, emp_n, note = check_all_nights_continuity(imgs_np, mjds_np, float(px), float(py), rvx, rvy, rms_list, detect_sigma=per_night_sigma, max_empty_in_bounds=max_empty_in_bounds, edge_margin=edge_margin // 2)
                 if ok:
-                    raw.append(DeepTrackCandidate(float(px), float(py), vx, vy, math.hypot(vx, vy), float(snr_val), p_snrs, in_b, det_n, emp_n, ok, note))
+                    raw.append(DeepTrackCandidate(float(px), float(py), rvx, rvy, math.hypot(rvx, rvy), float(snr_val), p_snrs, in_b, det_n, emp_n, ok, note))
     raw.sort(key=lambda c: c.stack_snr, reverse=True)
     kept = []
     for c in raw:
