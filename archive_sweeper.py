@@ -7,6 +7,7 @@ import os
 import sys
 import io
 import json
+import socket
 import requests
 import numpy as np
 import matplotlib.pyplot as plt
@@ -16,7 +17,16 @@ from datetime import datetime, timezone
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 import astropy.units as u
-from astroquery.mast import Catalogs
+from astroquery.mast import Catalogs, Observations, conf as mast_conf
+
+# ป้องกัน MAST/lightkurve ค้างนาน 600 วิ (ค่าเริ่มต้นของ astroquery) จนชนเพดาน 17 นาทีของ GitHub Actions
+socket.setdefaulttimeout(45)
+try:
+    mast_conf.timeout = 45
+    Catalogs.TIMEOUT = 45
+    Observations.TIMEOUT = 45
+except Exception:
+    pass
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
