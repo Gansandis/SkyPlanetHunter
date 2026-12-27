@@ -56,6 +56,7 @@ def load_state():
     st.setdefault("total_alerts", 0)
     st.setdefault("scanned_tics", [])
     st.setdefault("seen_ztf_oids", [])
+    st.setdefault("sent_alert_keys", [])
     st.setdefault("last_heartbeat_date", "")
     st.setdefault("last_run_utc", None)
     return st
@@ -64,6 +65,7 @@ def load_state():
 def save_state(state):
     state["scanned_tics"] = state["scanned_tics"][-50000:]
     state["seen_ztf_oids"] = state["seen_ztf_oids"][-5000:]
+    state["sent_alert_keys"] = state.get("sent_alert_keys", [])[-10000:]
     state["last_run_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     with open(STATE_PATH, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
@@ -112,6 +114,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
     grid = build_sky_grid()
     scanned_set = set(state["scanned_tics"])
     seen_ztf = set(state["seen_ztf_oids"])
+    sent_alerts = set(state["sent_alert_keys"])
 
     alerts_dir = os.path.join(BASE_DIR, "alerts")
     os.makedirs(alerts_dir, exist_ok=True)
@@ -131,7 +134,8 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
     for obj in ztf_items:
         oid = obj.get("oid", "")
         ra, dec, lastmjd = obj.get("meanra"), obj.get("meandec"), obj.get("lastmjd")
-        if not oid or oid in seen_ztf or ra is None or dec is None:
+        ztf_key = f"ztf:{oid}"
+        if not oid or oid in seen_ztf or ztf_key in sent_alerts or ra is None or dec is None:
             continue
         seen_ztf.add(oid)
         state["seen_ztf_oids"].append(oid)
@@ -148,6 +152,11 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 f"  ↳ พิกัด `RA={ra:.4f}, Dec={dec:.4f}` | {ident['summary']}",
                 f"  ↳ ดูภาพสด ZTF: {alerce_url}",
             ]
+            tg_lines = [
+                f"🚨 [ZTF UNCATALOGUED] {oid} ({t_str} UTC)",
+                f"• พิกัด RA={ra:.4f}, Dec={dec:.4f} | {ident['summary']}",
+                f"• ดูภาพสด ZTF: {alerce_url}",
+            ]
             state["total_alerts"] += 1
             try:
                 import requests as _rq
@@ -155,18 +164,31 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 _prbs = _rq.get(f'https://api.alerce.online/ztf/v1/objects/{oid}/probabilities', timeout=10)
                 _parts = []
                 _last = None
+                _ai_is_bogus = False
+                _ai_part = None
+                if _prbs.ok and _prbs.json():
+                    _top = max(_prbs.json(), key=lambda x: x.get('probability', 0))
+                    _cls = str(_top.get('class_name') or '')
+                    _prob = float(_top.get('probability', 0.0))
+                    if _cls.lower() == 'bogus' and _prob >= 0.5:
+                        _ai_is_bogus = True
+                    _ai_part = f"AI={_cls} ({_prob*100:.1f}%)"
                 if _dets.ok and _dets.json():
                     _last = max(_dets.json(), key=lambda x: x.get('mjd', 0))
                     _rb = _last.get('rb')
                     _drb = _last.get('drb')
                     _tag = ''
                     if _drb is not None:
-                        _tag = ' ✅ [High-Conf Real]' if _drb >= 0.9 else (' ⚠️ [Likely Bogus?]' if _drb < 0.2 else '')
+                        if _ai_is_bogus:
+                            _tag = ' ⚠️ [DRB/AI Conflict: Bogus?]'
+                        elif _drb >= 0.9:
+                            _tag = ' ✅ [High-Conf Real]'
+                        elif _drb < 0.2:
+                            _tag = ' ⚠️ [Likely Bogus?]'
                     if _rb is not None:
                         _parts.append(f'rb={_rb:.2f} | drb={_drb:.4f}{_tag}' if _drb is not None else f'rb={_rb:.2f}')
-                if _prbs.ok and _prbs.json():
-                    _top = max(_prbs.json(), key=lambda x: x.get('probability', 0))
-                    _parts.append(f"AI={_top.get('class_name')} ({_top.get('probability',0)*100:.1f}%)")
+                if _ai_part:
+                    _parts.append(_ai_part)
                 if _parts:
                     # Auto-Tag: SkyBoT (Asteroid) & WISeREP (SN/TNS) [non-destructive]
                     _ra_v = _last.get('ra') if isinstance(_last, dict) else None
@@ -221,14 +243,20 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                                         _parts.append(f'🏷️ [WISeREP: {_w_info}]')
                         except Exception:
                             pass
-                    msg_lines.append('  ↳ ALeRCE Vetting: ' + ' | '.join(_parts))
+                    _vet_str = ' | '.join(_parts)
+                    msg_lines.append('  ↳ ALeRCE Vetting: ' + _vet_str)
+                    tg_lines.append('• ALeRCE Vetting: ' + _vet_str)
             except Exception:
                 pass
             if img_path:
                 msg_lines.append(f"\n![{oid}]({raw_img})")
             msg = "\n".join(msg_lines)
+            tg_msg = "\n".join(tg_lines)
             found_alerts.append(msg)
-            send_alert(f"☄️ [ZTF Real-Time Alert] {oid}", msg, image_path=img_path)
+            sent_alerts.add(ztf_key)
+            state["sent_alert_keys"].append(ztf_key)
+            send_alert(f"☄️ [ZTF Real-Time Alert] {oid}", tg_msg, image_path=img_path)
+            save_state(state)
 
     # --- 2) กวาดคลัง NASA TESS ต่อจากจุดเดิม + ยืนยันซ้ำ Multi-Sector ---
     eh = ExoplanetHunter()
@@ -297,6 +325,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 is_clean, snr, folded = check_transit_flatness(lc, p, t0, dur_d)
                 run_summary.append((float(snr), star, float(p), bool(is_clean), profile, folded, lc, t0))
                 # ตรวจของแปลกแบบไม่เป็นคาบ (Microlensing / Flare / Deep Asymmetric Dip)
+                anom_detected_info = None
                 if detect_optical_anomalies is not None:
                     try:
                         _t_arr = np.asarray(lc.time.value, dtype=float)
@@ -304,59 +333,68 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                         _anoms = detect_optical_anomalies(_t_arr, _f_arr, bright_sigma=4.5, dip_sigma=5.5)
                         if _anoms:
                             _a = max(_anoms, key=lambda x: abs(x.peak_sigma))
-                            _p_img = f'/tmp/anom_{star.replace(" ", "_")}.png'
-                            _win = np.abs(_t_arr - _a.peak_time) <= 0.6
-                            if np.sum(_win) >= 5:
-                                _sky, _lbl = None, 'DESI Legacy Survey DR10'
-                                _ara, _adec = (profile or {}).get('ra'), (profile or {}).get('dec')
-                                if _ara is not None and _adec is not None:
-                                    from io import BytesIO
-                                    from PIL import Image
-                                    import requests as _req
-                                    try:
-                                        _r1 = _req.get(f'https://www.legacysurvey.org/viewer/jpeg-cutout?ra={_ara:.5f}&dec={_adec:.5f}&size=120&layer=ls-dr10&pixscale=0.262', timeout=15)
-                                        if _r1.status_code == 200 and len(_r1.content) > 1500:
-                                            _a1 = np.array(Image.open(BytesIO(_r1.content)))
-                                            if _a1.ndim == 3 and _a1.std() > 3.0:
-                                                _sky = _a1
-                                    except Exception:
-                                        pass
-                                    if _sky is None:
+                            anom_detected_info = f"{_a.kind} ({_a.peak_sigma:+.1f}σ @ BTJD={_a.peak_time:.2f})"
+                            _anom_key = f"anom:{tic_num}:{_a.peak_time:.1f}"
+                            if _anom_key not in sent_alerts:
+                                _p_img = f'/tmp/anom_{star.replace(" ", "_")}.png'
+                                _win = np.abs(_t_arr - _a.peak_time) <= 0.6
+                                if np.sum(_win) >= 5:
+                                    _sky, _lbl = None, 'DESI Legacy Survey DR10'
+                                    _ara, _adec = (profile or {}).get('ra'), (profile or {}).get('dec')
+                                    if _ara is not None and _adec is not None:
+                                        from io import BytesIO
+                                        from PIL import Image
+                                        import requests as _req
                                         try:
-                                            _r2 = _req.get(f'https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DSS2/color&width=120&height=120&fov=0.03&projection=TAN&coordsys=icrs&ra={_ara:.5f}&dec={_adec:.5f}&format=jpg', timeout=20)
-                                            if _r2.status_code == 200 and len(_r2.content) > 1500:
-                                                _a2 = np.array(Image.open(BytesIO(_r2.content)))
-                                                if _a2.ndim == 3 and _a2.std() > 3.0:
-                                                    _sky, _lbl = _a2, 'DSS2 Color (All-Sky)'
+                                            _r1 = _req.get(f'https://www.legacysurvey.org/viewer/jpeg-cutout?ra={_ara:.5f}&dec={_adec:.5f}&size=120&layer=ls-dr10&pixscale=0.262', timeout=15)
+                                            if _r1.status_code == 200 and len(_r1.content) > 1500:
+                                                _a1 = np.array(Image.open(BytesIO(_r1.content)))
+                                                if _a1.ndim == 3 and _a1.std() > 3.0:
+                                                    _sky = _a1
                                         except Exception:
                                             pass
-                                if _sky is not None:
-                                    _fig, (_ax0, _ax) = plt.subplots(1, 2, figsize=(9.2, 3.3), gridspec_kw={'width_ratios': [1, 2.1]}, facecolor='#ffffff')
-                                    _ax0.imshow(_sky)
-                                    _ax0.scatter([60], [60], s=220, facecolors='none', edgecolors='#dc2626', linewidths=1.5)
-                                    _ax0.set_title(_lbl, fontsize=8.5)
-                                    _ax0.set_xticks([]); _ax0.set_yticks([])
+                                        if _sky is None:
+                                            try:
+                                                _r2 = _req.get(f'https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS/P/DSS2/color&width=120&height=120&fov=0.03&projection=TAN&coordsys=icrs&ra={_ara:.5f}&dec={_adec:.5f}&format=jpg', timeout=20)
+                                                if _r2.status_code == 200 and len(_r2.content) > 1500:
+                                                    _a2 = np.array(Image.open(BytesIO(_r2.content)))
+                                                    if _a2.ndim == 3 and _a2.std() > 3.0:
+                                                        _sky, _lbl = _a2, 'DSS2 Color (All-Sky)'
+                                            except Exception:
+                                                pass
+                                    if _sky is not None:
+                                        _fig, (_ax0, _ax) = plt.subplots(1, 2, figsize=(9.2, 3.3), gridspec_kw={'width_ratios': [1, 2.1]}, facecolor='#ffffff')
+                                        _ax0.imshow(_sky)
+                                        _ax0.scatter([60], [60], s=220, facecolors='none', edgecolors='#dc2626', linewidths=1.5)
+                                        _ax0.set_title(_lbl, fontsize=8.5)
+                                        _ax0.set_xticks([]); _ax0.set_yticks([])
+                                    else:
+                                        _fig, _ax = plt.subplots(figsize=(6.4, 3.2), facecolor='#ffffff')
+                                    _ax.plot(_t_arr[_win] - _a.peak_time, _f_arr[_win], color='#111111', lw=1.0)
+                                    _ax.axvline(0, color='#dc2626', ls='--', lw=0.9, alpha=0.8)
+                                    _ax.set_xlabel('Time from peak (days)')
+                                    _ax.set_ylabel('Normalized Flux')
+                                    _ax.set_title(f'{star} | peak={_a.peak_sigma:+.1f} sigma | {_a.duration_pts} pts', fontsize=9.5)
+                                    _ax.grid(True, alpha=0.25)
+                                    plt.tight_layout()
+                                    plt.savefig(_p_img, dpi=140, facecolor='#ffffff', bbox_inches='tight')
+                                    plt.close(_fig)
                                 else:
-                                    _fig, _ax = plt.subplots(figsize=(6.4, 3.2), facecolor='#ffffff')
-                                _ax.plot(_t_arr[_win] - _a.peak_time, _f_arr[_win], color='#111111', lw=1.0)
-                                _ax.axvline(0, color='#dc2626', ls='--', lw=0.9, alpha=0.8)
-                                _ax.set_xlabel('Time from peak (days)')
-                                _ax.set_ylabel('Normalized Flux')
-                                _ax.set_title(f'{star} | peak={_a.peak_sigma:+.1f} sigma | {_a.duration_pts} pts', fontsize=9.5)
-                                _ax.grid(True, alpha=0.25)
-                                plt.tight_layout()
-                                plt.savefig(_p_img, dpi=140, facecolor='#ffffff', bbox_inches='tight')
-                                plt.close(_fig)
-                            else:
-                                _p_img = None
-                            _st_lbl = (profile or {}).get('star_type', 'Star')
-                            _cn_lbl = (profile or {}).get('constellation', '-')
-                            _msg = (
-                                f'พบสัญญาณแปลกไม่เป็นคาบที่ {star} ({_st_lbl}, {_cn_lbl})\n'
-                                f'- ประเภท: {_a.kind}\n'
-                                f'- ความแรงสูงสุด: {_a.peak_sigma:+.1f} sigma ({_a.duration_pts} จุดข้อมูล)\n- เวลาพีค: BTJD={_a.peak_time:.3f}'
-                            )
-                            send_alert(f'{_a.kind} {star}', _msg, image_path=_p_img)
+                                    _p_img = None
+                                _st_lbl = (profile or {}).get('star_type', 'Star')
+                                _cn_lbl = (profile or {}).get('constellation', '-')
+                                _msg = (
+                                    f'พบสัญญาณแปลกไม่เป็นคาบที่ {star} ({_st_lbl}, {_cn_lbl})\n'
+                                    f'- ประเภท: {_a.kind}\n'
+                                    f'- ความแรงสูงสุด: {_a.peak_sigma:+.1f} sigma ({_a.duration_pts} จุดข้อมูล)\n'
+                                    f'- เวลาพีค: BTJD={_a.peak_time:.3f}'
+                                )
+                                if is_clean:
+                                    _msg += f'\n- ⚠️ หมายเหตุ: ดาวดวงนี้ผ่านเกณฑ์ TESS Transit/EB ด้วย (P={p:.4f}d, SNR={snr:.1f}) — ตรวจสอบว่าไม่ใช่อาร์ติแฟกต์ร่วมกัน'
+                                sent_alerts.add(_anom_key)
+                                state["sent_alert_keys"].append(_anom_key)
+                                send_alert(f'{_a.kind} {star}', _msg, image_path=_p_img)
+                                save_state(state)
                     except Exception as _e_an:
                         print(f'  [anomaly skip] {star}: {_e_an}')
 
@@ -424,15 +462,16 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     plt.savefig(img_path, dpi=160, facecolor="#ffffff")
                     flag_tag = ''
                     try:
-                        _b_med = None
-                        for _ln in ax.get_lines():
-                            _yd = np.asarray(_ln.get_ydata(), dtype=float)
-                            _yd = _yd[np.isfinite(_yd)]
-                            if len(_yd) >= 2 and not np.allclose(_yd, 1.0, atol=1e-6):
-                                _b_med = _yd
-                                break
-                        if _b_med is None or len(_b_med) < 3:
+                        _b_med = np.asarray(by, dtype=float)
+                        _b_med = _b_med[np.isfinite(_b_med)]
+                        _max_drop = (1.0 - float(np.nanmin(_b_med))) if len(_b_med) > 0 else 0.0
+                        _dip_bins = int(np.sum(_b_med < (1.0 - 0.35 * _max_drop))) if _max_drop > 0.005 else 0
+                        if len(_b_med) < 3:
                             flag_tag = '⚠️ [Data Gap?] '
+                        elif len(_b_med) < 10:
+                            flag_tag = '⚠️ [Data Gap / Sparse Bins?] '
+                        elif n_sec == 1 and _max_drop > 0.005 and _dip_bins <= 1:
+                            flag_tag = '⚠️ [Single-Bin Dip / Gap?] '
                         elif float(np.nanmedian(_b_med)) < 0.9965:
                             flag_tag = '⚠️ [Variable / Baseline Drop?] '
                         elif n_sec == 1 and 13.0 <= p <= 15.0:
@@ -441,39 +480,47 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                         flag_tag = ''
                     plt.close(fig)
 
-                    state["total_alerts"] += 1
+                    is_eb = r_earth > 25.0
                     dist_s = f"{profile['dist_ly']:.1f} ปีแสง" if profile["dist_ly"] else "ไม่ทราบระยะ"
+                    hz_report = "ระบบดาวฤกษ์คู่ (ไม่ใช้เกณฑ์ HZ ดาวเคราะห์)" if is_eb else f"อุณหภูมิ `{teq_k:.0f} K` → **{hz}**"
+                    hz_tg = "• ระบบดาวฤกษ์คู่ (ไม่ใช้เกณฑ์ Habitable Zone ของดาวเคราะห์)" if is_eb else f"• อุณหภูมิ {teq_k:.0f} K → {hz}"
                     msg = (
                         f"- **🚨 [NEW TESS CANDIDATE | {n_sec} Sectors] `{star}`** ({profile['star_type']}, กลุ่มดาว `{profile['constellation']}`, ห่าง `{dist_s}`)\n"
-                        f"  ↳ คาบ `{p:.4f}` วัน (`SNR={snr:.1f}`) | **{ptype}** (`~{r_earth:.2f} R_earth`) | อุณหภูมิ `{teq_k:.0f} K` → **{hz}**\n"
+                        f"  ↳ คาบ `{p:.4f}` วัน (`SNR={snr:.1f}`) | **{ptype}** (`~{r_earth:.2f} R_earth`) | {hz_report}\n"
                         f"\n![{star}](https://raw.githubusercontent.com/Gansandis/SkyPlanetHunter/main/alerts/{img_name})"
                     )
-                    found_alerts.append(msg)
-                    alert_title = f'{flag_tag}🌟 [Eclipsing Binary] {star}' if r_earth > 25.0 else f'{flag_tag}🪐 [TESS Candidate] {star}'
-                    tg_msg = (
-                        f'{flag_tag}🚨 [NEW TESS CANDIDATE | {n_sec} Sectors] {star}\n'
-                        f'• {profile["star_type"]} | กลุ่มดาว {profile["constellation"]} | ห่าง {dist_s}\n'
-                        f'• คาบ {p:.4f} วัน (SNR={snr:.1f}) | {ptype} (~{r_earth:.2f} R_earth)\n'
-                        f'• อุณหภูมิ {teq_k:.0f} K → {hz}'
-                    )
-                    send_alert(alert_title, tg_msg, image_path=img_path)
-                    try:
-                        from centroid_vetter import vet_centroid_from_tic
-                        cv_path = f"/tmp/centroid_{tic_num}_{ts}.png"
-                        t0_val = float(t0.value) if hasattr(t0, "value") else float(t0)
-                        cv = vet_centroid_from_tic(star, period_d=float(p), t0_btjd=t0_val, dur_d=float(dur_d), plot_path=cv_path)
-                        if cv.get("status") == "ok":
-                            cv_msg = (
-                                f"ผ่าพิกเซล TESS ยืนยันตำแหน่งแสงตกของ {star}\n"
-                                f"- ผลตัดสิน: {cv['verdict']}\n"
-                                f"- ระยะเยื้องจุดแสงตก (Difference Image): {cv['diff_offset_px']:.2f} px ({cv['diff_offset_arcsec']:.1f} arcsec)\n"
-                                f"- การขยับจุดศูนย์กลางแสง (Centroid Shift): {cv['shift_sigma']:.1f}σ"
-                            )
-                            send_alert(f"🔬 [Pixel Centroid Vetting] {star}", cv_msg, image_path=cv_path)
-                    except Exception as e_cv:
-                        print(f"[CentroidVetter] skip {star}: {e_cv}")
-                    print(f"  [!!!] พบผู้ต้องสงสัยยืนยันแล้ว ({n_sec} Sectors): {star} (P={p:.4f}d, SNR={snr:.1f})")
-                    save_state(state)
+                    tess_key = f"tess:{tic_num}"
+                    if tess_key not in sent_alerts:
+                        state["total_alerts"] += 1
+                        found_alerts.append(msg)
+                        alert_title = f'{flag_tag}🌟 [Eclipsing Binary] {star}' if is_eb else f'{flag_tag}🪐 [TESS Candidate] {star}'
+                        tg_msg = (
+                            f'• ข้อมูล: {n_sec} Sectors | {profile["star_type"]} | กลุ่มดาว {profile["constellation"]} | ห่าง {dist_s}\n'
+                            f'• คาบ {p:.4f} วัน (SNR={snr:.1f}) | {ptype} (~{r_earth:.2f} R_earth)\n'
+                            f'{hz_tg}'
+                        )
+                        if anom_detected_info:
+                            tg_msg += f'\n• ⚠️ หมายเหตุ: ดาวดวงนี้พบสัญญาณผิดปกติในรอบเดียวกัน ({anom_detected_info}) — อาจเป็นอาร์ติแฟกต์ร่วมกัน'
+                        sent_alerts.add(tess_key)
+                        state["sent_alert_keys"].append(tess_key)
+                        send_alert(alert_title, tg_msg, image_path=img_path)
+                        try:
+                            from centroid_vetter import vet_centroid_from_tic
+                            cv_path = f"/tmp/centroid_{tic_num}_{ts}.png"
+                            t0_val = float(t0.value) if hasattr(t0, "value") else float(t0)
+                            cv = vet_centroid_from_tic(star, period_d=float(p), t0_btjd=t0_val, dur_d=float(dur_d), plot_path=cv_path)
+                            if cv.get("status") == "ok":
+                                cv_msg = (
+                                    f"ผ่าพิกเซล TESS ยืนยันตำแหน่งแสงตกของ {star}\n"
+                                    f"- ผลตัดสิน: {cv['verdict']}\n"
+                                    f"- ระยะเยื้องจุดแสงตก (Difference Image): {cv['diff_offset_px']:.2f} px ({cv['diff_offset_arcsec']:.1f} arcsec)\n"
+                                    f"- การขยับจุดศูนย์กลางแสง (Centroid Shift): {cv['shift_sigma']:.1f}σ"
+                                )
+                                send_alert(f"🔬 [Pixel Centroid Vetting] {star}", cv_msg, image_path=cv_path)
+                        except Exception as e_cv:
+                            print(f"[CentroidVetter] skip {star}: {e_cv}")
+                        print(f"  [!!!] พบผู้ต้องสงสัยยืนยันแล้ว ({n_sec} Sectors): {star} (P={p:.4f}d, SNR={snr:.1f})")
+                        save_state(state)
                 else:
                     print(f"  - {star}: ปกติ (SNR={snr:.1f})")
                     if scanned_this_run % 5 == 0:
