@@ -26,6 +26,7 @@ import matplotlib.pyplot as plt
 from decam_sweeper import DEEP_CENTERS
 from tno_multinight import fetch_multinight_decam
 from tno_deep_stack_gpu import build_velocity_grid, run_multinight_digital_tracking
+from tno_velocity_prior import prior_velocity_grid, velocity_to_distance_au
 from orbit_linker import fit_and_link_orbit, predict_ephemeris
 from mpc_reporter import build_mpc_report
 from notifier import send_alert
@@ -252,8 +253,17 @@ def main():
     all_fields = build_grid_fields(DEEP_CENTERS)
     rem = all_fields[max(0, start_field - 1):]
     my_fields = [f for i, f in enumerate(rem) if i % num_workers == worker_id]
-    vels = build_velocity_grid(v_min_px_hr=0.08, v_max_px_hr=1.5, v_step_px_hr=0.10, angle_step_deg=15.0)
-    print(f"[run_tno_gpu V14] device={device} | fields={len(my_fields)}/{len(all_fields)} | worker={worker_id}/{num_workers} | vels={len(vels)}")
+    max_vels = int(os.environ.get("SPH_MAX_VELS", "6000"))
+    skip_path = f"/kaggle/working/tno_skips_w{worker_id}.jsonl" if os.path.isdir("/kaggle/working") else f"/tmp/tno_skips_w{worker_id}.jsonl"
+
+    def _log_skip(fname_, reason_, extra_=None):
+        # DISCOVER, never silently skip: ทุกฟิลด์ที่ข้ามต้องมีเหตุผลใน ledger
+        rec_ = {"field": fname_, "reason": reason_}
+        rec_.update(extra_ or {})
+        with open(skip_path, "a", encoding="utf-8") as sf:
+            sf.write(json.dumps(rec_) + "\n")
+
+    print(f"[run_tno_gpu V15] device={device} | fields={len(my_fields)}/{len(all_fields)} | worker={worker_id}/{num_workers} | prior-velocity grid (max {max_vels})")
 
     t_start = time.time()
     n_ok = n_skip = n_dup_crop = n_hits = n_pass = 0
@@ -267,7 +277,8 @@ def main():
             res = fetch_multinight_decam(ra, dec)
             if not res or res[0] is None:
                 n_skip += 1
-                print(" [SKIP] no multi-night cadence")
+                _log_skip(fname, "NO_TIGHT_CADENCE")
+                print(" [SKIP] no tight multi-night cadence (<=8d, >=3 nights)")
                 continue
             imgs, mjds = res[0], res[1]
             sub_wcs = res[2] if len(res) > 2 else None
@@ -276,6 +287,7 @@ def main():
             t_arr = np.asarray(mjds, dtype=np.float64)
             if arr.ndim != 3 or arr.shape[0] < 3:
                 n_skip += 1
+                _log_skip(fname, "TOO_FEW_NIGHTS")
                 continue
 
             # Deduplicate clamped identical CCD crops
@@ -287,6 +299,16 @@ def main():
                     print(f" [SKIP-DUP] identical CCD crop corner={ckey}")
                     continue
                 seen_corners.add(ckey)
+
+            # V15: กริดความเร็วจากเรขาคณิตจริง (15-400 AU) ตามฟิลด์/เวลา/ช่วงคืน
+            span_days = float(t_arr[-1] - t_arr[0])
+            vels, vinfo = prior_velocity_grid(ra, dec, float(t_arr[0]), span_days, wcs=sub_wcs, max_vels=max_vels)
+            if not vels:
+                n_skip += 1
+                _log_skip(fname, vinfo.get("tag", "NO_VELOCITIES"), {"span_days": round(span_days, 2), "n_nights": int(arr.shape[0])})
+                print(f" [SKIP] span={span_days:.1f}d {vinfo.get('tag')} (วัตถุ 15-400 AU หลุด cutout)")
+                continue
+            print(f" [V15] nights={arr.shape[0]} span={span_days:.1f}d vels={len(vels)} d={vinfo['d_range_au'][0]:.0f}-{vinfo['d_range_au'][1]:.0f}AU smear={vinfo['smear_px']:.1f}px")
 
             # Apply static star + halo + bleed-column mask BEFORE GPU tracking
             bg_med = np.nanmedian(arr, axis=0)
@@ -304,6 +326,7 @@ def main():
                 max_empty_in_bounds=1 if arr.shape[0] >= 5 else 0,
                 edge_margin=16,
                 device=device,
+                refine_dv=vinfo["dv"],
             )
             n_ok += 1
             passed_alert = []
@@ -329,6 +352,9 @@ def main():
                     "sum_snrs": sum_snrs,
                     "vet_tag": vet_tag,
                     "obs_nights": obs_nights,
+                    "span_days": round(span_days, 2),
+                    "n_vels": len(vels),
+                    "d_est_au": velocity_to_distance_au(c.vx_px_hr, c.vy_px_hr, ora, odec, float(t_arr[0]), wcs=sub_wcs),
                 }
                 with open(log_path, "a", encoding="utf-8") as lf:
                     lf.write(json.dumps(rec) + "\n")
@@ -388,12 +414,12 @@ def main():
 
         if i % 15 == 0 or i == len(my_fields):
             send_alert(
-                f"📊 [TNO V14 Progress] {i}/{len(my_fields)}",
+                f"📊 [TNO V15 Progress] {i}/{len(my_fields)}",
                 f"loaded={n_ok} | dup_skip={n_dup_crop} | skip={n_skip} | hits={n_hits} | pass_photo={n_pass} | {(time.time()-t_start)/60:.1f} min",
                 topic="tno",
             )
 
-    print(f"\n✅ TNO V14 Done: loaded={n_ok} | dup_skip={n_dup_crop} | skip={n_skip} | hits={n_hits} | pass_photo={n_pass} | {(time.time()-t_start)/60:.1f} min")
+    print(f"\n✅ TNO V15 Done: loaded={n_ok} | dup_skip={n_dup_crop} | skip={n_skip} | hits={n_hits} | pass_photo={n_pass} | {(time.time()-t_start)/60:.1f} min")
 
 
 if __name__ == "__main__":

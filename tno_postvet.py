@@ -264,6 +264,22 @@ def main():
     for r in tier_a + tier_b[:25]:
         r["_orbit"] = compute_row_orbit(r)
 
+    # V15: ตรวจความสมเหตุสมผลทางฟิสิกส์ — ระยะ helio ต้องอยู่ 12-600 AU (วัตถุ "นิ่ง" ให้ระยะไกลเกินจริง = ตัวแปร/SN/artifact)
+    # ไม่ทิ้งแถว (DISCOVER, never silently skip) แค่ย้ายเป็น tier "A_IMPLAUSIBLE" เพื่อไม่ให้ปนกับตัวเต็ง
+    kept_a = []
+    for r in tier_a:
+        try:
+            r_au = float((r.get("_orbit") or {}).get("r_helio_au"))
+        except (TypeError, ValueError):
+            r_au = None
+        if r_au is not None and not (12.0 <= r_au <= 600.0):
+            r["_tier"] = "A_IMPLAUSIBLE"
+            tier_counts["A"] -= 1
+            tier_counts["A_IMPLAUSIBLE"] += 1
+        else:
+            kept_a.append(r)
+    tier_a = kept_a
+
     top = tier_a[:8]
     for r in top:
         r["_skybot"] = skybot_check(r["obj_ra"], r["obj_dec"], r["mjd0"])
@@ -332,7 +348,7 @@ def main():
         f"TNO POST-VET + ORBIT REPORT (ALL KEPT)\n"
         f"Rows: {len(rows):,} (bad={bad}) | dup_groups={dup_groups}\n"
         f"Tags: {tag_line}\n"
-        f"Tiers: A={tier_counts['A']} | B={tier_counts['B']} | C={tier_counts['C']} | TAGGED={tier_counts['TAGGED']}\n"
+        f"Tiers: A={tier_counts['A']} (implausible-dist={tier_counts['A_IMPLAUSIBLE']}) | B={tier_counts['B']} | C={tier_counts['C']} | TAGGED={tier_counts['TAGGED']}\n"
         f"Top {len(top)} Tier A checked | SkyBoT NONE={n_sb_none}\n"
         f"CSV: {out_csv.name}" + (f" | MPC80: {out_mpc.name}" if mpc_dets else "") + orb_block
     )
