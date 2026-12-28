@@ -98,17 +98,40 @@ def confirm_multi_sector(star_name: str, p: float, t0, dur_d: float):
 
 
 def download_legacy_cutout(ra: float, dec: float, out_path: str):
-    """ดึงภาพสีอ้างอิงลึก DESI Legacy Survey DR10 พร้อมวงกลมชี้พิกัด"""
+    """ดึงภาพสีอ้างอิงลึก DESI Legacy Survey DR10 พร้อมวงกลมชี้พิกัด (ถ้าภาพดำ/นอกพื้นที่ สลับไป DSS2 Color)"""
+    arr = None
+    src_label = "Legacy Survey DR10"
     try:
         url = f"https://www.legacysurvey.org/viewer/jpeg-cutout?ra={ra}&dec={dec}&size=120&layer=ls-dr10&pixscale=0.262"
         r = requests.get(url, timeout=15)
-        if not r.ok:
-            return None
-        img = PILImage.open(io.BytesIO(r.content))
+        if r.ok and len(r.content) > 1500:
+            cand = np.array(PILImage.open(io.BytesIO(r.content)))
+            if cand.ndim == 3 and cand.std() > 3.0:
+                arr = cand
+    except Exception:
+        pass
+    if arr is None:
+        try:
+            dss_url = (
+                f"https://alasky.cds.unistra.fr/hips-image-services/hips2fits"
+                f"?hips=CDS/P/DSS2/color&width=120&height=120&fov=0.03&projection=TAN"
+                f"&coordsys=icrs&ra={ra:.5f}&dec={dec:.5f}&format=jpg"
+            )
+            r2 = requests.get(dss_url, timeout=20)
+            if r2.ok and len(r2.content) > 1500:
+                cand2 = np.array(PILImage.open(io.BytesIO(r2.content)))
+                if cand2.ndim == 3 and cand2.std() > 3.0:
+                    arr = cand2
+                    src_label = "DSS2 Color (All-Sky)"
+        except Exception:
+            pass
+    if arr is None:
+        return None
+    try:
         fig, ax = plt.subplots(figsize=(4.5, 4.5), facecolor="#060913")
-        ax.imshow(img)
-        ax.scatter([60], [60], s=220, facecolors="none", edgecolors="#38bdf8", linewidths=1.8)
-        ax.set_title(f"Legacy Survey DR10 | RA={ra:.4f}, Dec={dec:.4f}", color="#f8fafc", fontsize=9.5)
+        ax.imshow(arr)
+        ax.scatter([arr.shape[1] / 2.0], [arr.shape[0] / 2.0], s=220, facecolors="none", edgecolors="#38bdf8", linewidths=1.8)
+        ax.set_title(f"{src_label} | RA={ra:.4f}, Dec={dec:.4f}", color="#f8fafc", fontsize=9.5)
         ax.set_xticks([])
         ax.set_yticks([])
         plt.tight_layout()
@@ -144,6 +167,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
     for obj in ztf_items:
         oid = obj.get("oid", "")
         ra, dec, lastmjd = obj.get("meanra"), obj.get("meandec"), obj.get("lastmjd")
+        ndet_val = obj.get("ndet")
         ztf_key = f"ztf:{oid}"
         if not oid or oid in seen_ztf or ztf_key in sent_alerts or ra is None or dec is None:
             continue
@@ -168,6 +192,7 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                 f"• ดูภาพสด ZTF: {alerce_url}",
             ]
             state["total_alerts"] += 1
+            ndet_badge = ""
             try:
                 import requests as _rq
                 _dets = _rq.get(f'https://api.alerce.online/ztf/v1/objects/{oid}/detections', timeout=10)
@@ -184,7 +209,10 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                         _ai_is_bogus = True
                     _ai_part = f"AI={_cls} ({_prob*100:.1f}%)"
                 if _dets.ok and _dets.json():
-                    _last = max(_dets.json(), key=lambda x: x.get('mjd', 0))
+                    _dets_list = _dets.json()
+                    if ndet_val is None:
+                        ndet_val = len(_dets_list)
+                    _last = max(_dets_list, key=lambda x: x.get('mjd', 0))
                     _rb = _last.get('rb')
                     _drb = _last.get('drb')
                     _tag = ''
@@ -197,6 +225,15 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                             _tag = ' ⚠️ [Likely Bogus?]'
                     if _rb is not None:
                         _parts.append(f'rb={_rb:.2f} | drb={_drb:.4f}{_tag}' if _drb is not None else f'rb={_rb:.2f}')
+                if ndet_val is not None:
+                    _nd = int(ndet_val)
+                    if _nd <= 5:
+                        ndet_badge = f"🆕 [NEW Transient | ndet={_nd}]"
+                    elif _nd <= 20:
+                        ndet_badge = f"🔎 [Recent | ndet={_nd}]"
+                    else:
+                        ndet_badge = f"♻️ [Known Variable/AGN | ndet={_nd}]"
+                    _parts.insert(0, ndet_badge)
                 if _ai_part:
                     _parts.append(_ai_part)
                 if _parts:
@@ -258,6 +295,8 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                     tg_lines.append('• ALeRCE Vetting: ' + _vet_str)
             except Exception:
                 pass
+            if ndet_badge:
+                tg_lines[0] = f"{ndet_badge} {oid} ({t_str} UTC)"
             if img_path:
                 msg_lines.append(f"\n![{oid}]({raw_img})")
             msg = "\n".join(msg_lines)
