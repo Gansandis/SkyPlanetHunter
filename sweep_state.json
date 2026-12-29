@@ -1,5 +1,5 @@
 {
-  "grid_index": 551,
+  "grid_index": 553,
   "total_scanned": 3849,
   "total_alerts": 317,
   "scanned_tics": [
@@ -3853,7 +3853,7 @@
     64110234,
     64112111
   ],
-  "last_run_utc": "2026-12-29 08:39 UTC",
+  "last_run_utc": "2026-12-29 10:12 UTC",
   "seen_ztf_oids": [
     "ZTF26acmrapr",
     "ZTF26acmrakt",
