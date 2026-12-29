@@ -1,0 +1,35 @@
+name: Daily VSX Registration Watcher & Reminder
+
+on:
+  schedule:
+    # รันทุกวัน 01:00 UTC = 08:00 น. เวลาประเทศไทย
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+jobs:
+  check-vsx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install requests
+        run: pip install -q requests
+
+      - name: Check AAVSO VSX Registration & Send Daily Reminder
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_TOPIC_TESS: "3"
+          TG_TOPIC_ANOMALY: "4"
+          TG_TOPIC_TNO: "5"
+          TG_TOPIC_SETI: "6"
+          TG_TOPIC_DEEP: "7"
+        run: python3 vsx_registration_watcher.py

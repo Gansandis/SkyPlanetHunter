@@ -1,0 +1,29 @@
+{
+  "discovery_number": 1,
+  "status": "PENDING_VSX_SUBMISSION",
+  "discovered_utc": "2026-12-29",
+  "primary_name": "TIC 265911561",
+  "other_names": [
+    "Gaia DR3 2678188812324691456",
+    "2MASS J22251751+0003251",
+    "UCAC4 451-130626",
+    "ATO J336.3229+00.0568"
+  ],
+  "ra_deg": 336.323015,
+  "dec_deg": 0.056989,
+  "coords_j2000": "22 25 17.52 +00 03 25.16",
+  "constellation": "Aqr",
+  "var_type": "EA",
+  "period_days": 5.706047,
+  "epoch_bjd_tdb": 2460211.2841,
+  "max_mag_T": 11.29,
+  "min1_mag_T": 11.71,
+  "min2_mag_T": 11.55,
+  "secondary_phase": 0.516,
+  "eclipse_duration_pct": 2.4,
+  "ecc_cos_omega": 0.0252,
+  "centroid_verdict": "ON-TARGET (0.10 px / 0.1 sigma)",
+  "github_dossier_url": "https://github.com/Gansandis/SkyPlanetHunter/tree/main/discoveries/TIC_265911561",
+  "vsx_submit_url": "https://vsx.aavso.org/index.php?view=submit.top",
+  "vsx_register_url": "https://vsx.aavso.org/index.php?view=registration.top"
+}
