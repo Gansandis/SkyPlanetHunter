@@ -279,83 +279,220 @@ def predict_ephemeris(fit_result, target_mjds):
     ]
 
 
-def scan_ztf_moving_candidates(max_objects: int = 12):
-    """ดึงวัตถุเคลื่อนที่หลายคืน (ndet >= 3) จาก ALeRCE ZTF -> ตัดวัตถุรู้จักใน SkyBoT -> เชื่อมวงโคจร + ทำนายพิกัดวันนี้"""
+def _skybot_check_fast(ra_deg: float, dec_deg: float, mjd: float, radius_arcsec: float = 30.0):
+    """ตรวจ SkyBoT แบบเร็ว (HTTP ตรง) คืนชื่อวัตถุที่รู้จัก หรือ None ถ้ายังไม่พบใน SkyBoT"""
     import requests
-    from astropy.coordinates import SkyCoord
-    import astropy.units as u
-    from astroquery.imcce import Skybot
+    try:
+        r = requests.get(
+            "https://ssp.imcce.fr/webservices/skybot/api/conesearch.php",
+            params={
+                "-ep": f"{float(mjd) + 2400000.5:.6f}",
+                "-ra": f"{float(ra_deg):.6f}",
+                "-dec": f"{float(dec_deg):.6f}",
+                "-rs": f"{radius_arcsec:.1f}",
+                "-mime": "text",
+                "-output": "object",
+            },
+            timeout=12,
+        )
+        if r.status_code != 200 or "No solar system object" in r.text:
+            return None
+        for ln in r.text.splitlines():
+            ln = ln.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            cols = [c.strip() for c in ln.split("|")]
+            if len(cols) >= 8:
+                try:
+                    if float(cols[7]) <= radius_arcsec:
+                        return f"{cols[0]} {cols[1]}".strip() if cols[0] != "-" else cols[1]
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return None
+
+
+def scan_ztf_moving_candidates(max_objects: int = 12, max_fields: int = 3, include_known: bool = False):
+    """
+    ZTF ndet=1..2 Tracklet Linker + 2-Body Orbit Linker:
+    ดาวเคราะห์น้อยจริงเคลื่อนที่เร็ว (~10-80"/ชม.) ทำให้ ZTF สร้าง oid ใหม่ทุกเฟรม (ndet=1)
+    ฟังก์ชันนี้จะ:
+      1) หาฟิลด์ล่าสุดที่มี ZTF asteroid (ndet=1..2) สูงสุด max_fields ฟิลด์ (ห่างกัน > 2°)
+      2) ดึงจุด asteroid (ndet=1..2) ในรัศมี 1.5° ย้อนหลัง 5 วัน
+      3) เชื่อมจุดคนละ oid >= 3 เวลา ที่วิ่งเป็นเส้นตรงด้วยความเร็ว 0.5-120"/ชม. (RMS <= 2.5")
+      4) ตรวจ SkyBoT (ตัดตัวรู้จักออก เว้นแต่ include_known=True)
+      5) ฟิตวงโคจรเคปเลอร์ 2-Body + ทำนายพิกัดวันนี้/พรุ่งนี้/+3 วัน
+    """
+    import math
+    import requests
 
     url = "https://api.alerce.online/ztf/v1/objects/"
-    params = {
-        "classifier": "stamp_classifier",
-        "class_name": "asteroid",
-        "probability": 0.6,
-        "ndet": 3,
-        "page_size": max_objects,
-        "order_by": "lastmjd",
-        "order_mode": "DESC",
-    }
     try:
-        r = requests.get(url, params=params, timeout=20)
-        if r.status_code != 200:
+        r0 = requests.get(
+            url,
+            params={
+                "classifier": "stamp_classifier",
+                "class_name": "asteroid",
+                "probability": 0.6,
+                "ndet": [1, 2],
+                "page_size": 40,
+                "order_by": "lastmjd",
+                "order_mode": "DESC",
+            },
+            timeout=20,
+        )
+        if r0.status_code != 200:
             return []
-        items = r.json().get("items", [])
+        seeds = r0.json().get("items", [])
     except Exception:
         return []
 
+    if not seeds:
+        return []
+
+    # เลือกจุดศูนย์กลางฟิลด์ที่แตกต่างกัน (ห่างกันอย่างน้อย 2.0 องศา)
+    field_centers = []
+    for s in seeds:
+        sra, sdec, smjd = s.get("meanra"), s.get("meandec"), s.get("lastmjd")
+        if sra is None or sdec is None or smjd is None:
+            continue
+        sra, sdec, smjd = float(sra), float(sdec), float(smjd)
+        if all(
+            math.hypot((sra - fc[0]) * math.cos(math.radians(fc[1])), sdec - fc[1]) > 2.0
+            for fc in field_centers
+        ):
+            field_centers.append((sra, sdec, smjd))
+        if len(field_centers) >= max_fields:
+            break
+
     now_mjd = Time.now().mjd
     discoveries = []
-    for it in items:
-        oid = it.get("oid")
-        if not oid:
-            continue
-        try:
-            dr = requests.get(f"https://api.alerce.online/ztf/v1/objects/{oid}/detections", timeout=15)
-            if dr.status_code != 200:
-                continue
-            dets = dr.json()
-            obs = []
-            for d in dets:
-                if d.get("mjd") and d.get("ra") is not None and d.get("dec") is not None:
-                    if float(d.get("rb") or 0.0) >= 0.4:
-                        obs.append((float(d["mjd"]), float(d["ra"]), float(d["dec"])))
-            if len(obs) < 3:
-                continue
-            obs.sort(key=lambda x: x[0])
-            span_d = obs[-1][0] - obs[0][0]
-            if span_d < 0.02:
-                continue
-            c0 = SkyCoord(obs[0][1] * u.deg, obs[0][2] * u.deg)
-            c1 = SkyCoord(obs[-1][1] * u.deg, obs[-1][2] * u.deg)
-            shift_arcsec = float(c0.separation(c1).arcsec)
-            if shift_arcsec < 1.5:
-                continue
+    seen_tracklet_keys = set()
 
-            known = False
+    for ra_c, dec_c, mjd_max in field_centers:
+        pts = []
+        for page in (1, 2, 3):
             try:
-                sb = Skybot.cone_search(c1, 20 * u.arcsec, Time(obs[-1][0], format="mjd"))
-                if sb is not None and len(sb) > 0:
-                    known = True
+                r = requests.get(
+                    url,
+                    params={
+                        "classifier": "stamp_classifier",
+                        "class_name": "asteroid",
+                        "probability": 0.5,
+                        "ndet": [1, 2],
+                        "ra": ra_c,
+                        "dec": dec_c,
+                        "radius": 5400,  # 1.5 deg cone
+                        "firstmjd": [mjd_max - 5.0, mjd_max + 0.1],
+                        "page": page,
+                        "page_size": 100,
+                        "order_by": "lastmjd",
+                        "order_mode": "DESC",
+                    },
+                    timeout=20,
+                )
+                if r.status_code != 200:
+                    break
+                items = r.json().get("items", [])
+                pts.extend(items)
+                if len(items) < 100:
+                    break
             except Exception:
-                known = False
-            if known:
-                continue
+                break
 
-            fit = fit_and_link_orbit(obs)
-            if not fit["is_valid_link"]:
-                continue
-
-            pred_now = predict_ephemeris(fit, [now_mjd, now_mjd + 1.0, now_mjd + 3.0])
-            discoveries.append({
-                "oid": oid,
-                "n_obs": len(obs),
-                "span_days": span_d,
-                "shift_arcsec": shift_arcsec,
-                "rms_arcsec": fit["rms_arcsec"],
-                "elements": fit["elements"],
-                "ephemeris": pred_now,
-            })
-        except Exception:
+        arr = [
+            (float(p["lastmjd"]), float(p["meanra"]), float(p["meandec"]), str(p["oid"]))
+            for p in pts
+            if p.get("lastmjd") and p.get("meanra") is not None and p.get("meandec") is not None and p.get("oid")
+        ]
+        arr.sort(key=lambda z: z[0])
+        if len(arr) < 3:
             continue
+
+        cosd = math.cos(math.radians(dec_c))
+        t = np.array([z[0] for z in arr], dtype=float)
+        x = np.array([(z[1] - ra_c) * cosd * 3600.0 for z in arr], dtype=float)
+        y = np.array([(z[2] - dec_c) * 3600.0 for z in arr], dtype=float)
+
+        n = len(arr)
+        used = set()
+        for i in range(n):
+            if i in used or len(discoveries) >= max_objects:
+                continue
+            for j in range(i + 1, n):
+                if j in used:
+                    continue
+                dt = t[j] - t[i]
+                if dt < 0.005 or dt > 2.5:
+                    continue
+                vx = (x[j] - x[i]) / dt  # arcsec/day
+                vy = (y[j] - y[i]) / dt
+                speed_hr = math.hypot(vx, vy) / 24.0
+                if not (0.5 <= speed_hr <= 120.0):
+                    continue
+
+                chain = [i, j]
+                for k in range(j + 1, n):
+                    if k in used:
+                        continue
+                    dtk = t[k] - t[i]
+                    if (t[k] - t[chain[-1]]) < 0.005 or dtk > 4.5:
+                        continue
+                    px = x[i] + vx * dtk
+                    py = y[i] + vy * dtk
+                    tol = 3.0 if dtk < 0.3 else 12.0
+                    if math.hypot(x[k] - px, y[k] - py) <= tol:
+                        chain.append(k)
+
+                if len(chain) < 3:
+                    continue
+
+                tc = t[chain] - t[chain[0]]
+                xc, yc = x[chain], y[chain]
+                px_fit = np.polyval(np.polyfit(tc, xc, 1), tc)
+                py_fit = np.polyval(np.polyfit(tc, yc, 1), tc)
+                lin_rms = float(np.sqrt(np.mean((xc - px_fit) ** 2 + (yc - py_fit) ** 2)))
+                shift_arcsec = float(math.hypot(xc[-1] - xc[0], yc[-1] - yc[0]))
+                span_d = float(tc[-1])
+                if lin_rms > 2.5 or shift_arcsec < 3.0:
+                    continue
+
+                obs = [(arr[k][0], arr[k][1], arr[k][2]) for k in chain]
+                oids = [arr[k][3] for k in chain]
+                tkey = tuple(oids[:2])
+                if tkey in seen_tracklet_keys:
+                    used.update(chain)
+                    break
+                seen_tracklet_keys.add(tkey)
+                used.update(chain)
+
+                # ตรวจ SkyBoT ที่จุดล่าสุดของ tracklet
+                known_name = _skybot_check_fast(obs[-1][1], obs[-1][2], obs[-1][0], radius_arcsec=30.0)
+                if known_name and not include_known:
+                    print(f"  [Tracklet Known] {oids[0]}.. ({len(obs)} pts, {speed_hr:.1f}\"/hr) -> SkyBoT: {known_name}")
+                    break
+
+                try:
+                    fit = fit_and_link_orbit(obs)
+                    if not fit.get("is_valid_link"):
+                        break
+                    pred_now = predict_ephemeris(fit, [now_mjd, now_mjd + 1.0, now_mjd + 3.0])
+                    discoveries.append({
+                        "oid": oids[0],
+                        "linked_oids": oids,
+                        "known_skybot": known_name or "NONE",
+                        "n_obs": len(obs),
+                        "span_days": span_d,
+                        "shift_arcsec": shift_arcsec,
+                        "speed_arcsec_hr": round(speed_hr, 2),
+                        "rms_arcsec": fit["rms_arcsec"],
+                        "elements": fit["elements"],
+                        "ephemeris": pred_now,
+                    })
+                except Exception:
+                    pass
+                break
+
     return discoveries
+
