@@ -115,13 +115,15 @@ def main():
             el = lk_obj["elements"]
             e0 = lk_obj["ephemeris"][0]
             e1 = lk_obj["ephemeris"][1]
+            linked_s = " → ".join(lk_obj.get("linked_oids", [oid])[:4])
+            spd_s = f"{lk_obj.get('speed_arcsec_hr', 0):.1f}\"/ชม."
             msg = (
-                f"เชื่อมวงโคจรวัตถุเคลื่อนที่ไร้ชื่อใน SkyBoT สำเร็จ: {oid}\n"
-                f"- ประเภทวงโคจร: {el['orbit_class']}\n"
+                f"เชื่อมวงโคจรวัตถุเคลื่อนที่ไร้ชื่อใน SkyBoT สำเร็จ: {linked_s}\n"
+                f"- ประเภทวงโคจร: {el['orbit_class']} | ความเร็ว: {spd_s}\n"
                 f"- องค์ประกอบ: a={el['a_au']:.3f} AU, e={el['e']:.3f}, i={el['inc_deg']:.2f}°, q={el['q_au']:.3f} AU\n"
-                f"- ความแม่นยำ (RMS): {lk_obj['rms_arcsec']:.2f}\" ({lk_obj['n_obs']} จุดใน {lk_obj['span_days']:.1f} วัน)\n"
-                f"- พิกัดทำนายวันนี้ ({e0['iso_utc']} UTC): RA={e0['ra_deg']:.5f}, Dec={e0['dec_deg']:.5f} (Δ={e0['delta_au']:.2f} AU)\n"
-                f"- พิกัดพรุ่งนี้ ({e1['iso_utc']} UTC): RA={e1['ra_deg']:.5f}, Dec={e1['dec_deg']:.5f}"
+                f"- ความแม่นยำ (RMS): {lk_obj['rms_arcsec']:.2f}\" ({lk_obj['n_obs']} จุดใน {lk_obj['span_days']:.2f} วัน)\n"
+                f"- พิกัดทำนายวันนี้ ({e0['iso_utc']} UTC): RA={e0['ra_deg']:.5f}, Dec={e0['dec_deg']:+.5f} (Δ={e0['delta_au']:.2f} AU)\n"
+                f"- พิกัดพรุ่งนี้ ({e1['iso_utc']} UTC): RA={e1['ra_deg']:.5f}, Dec={e1['dec_deg']:+.5f}"
             )
             send_alert(f"☄️ [Uncatalogued Orbit Linked] {oid}", msg)
     except Exception as e:
