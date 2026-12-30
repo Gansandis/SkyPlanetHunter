@@ -67,6 +67,7 @@ def load_state():
     st.setdefault("scanned_tics", [])
     st.setdefault("seen_ztf_oids", [])
     st.setdefault("sent_alert_keys", [])
+    st.setdefault("recent_anom_btjds", [])
     st.setdefault("last_heartbeat_date", "")
     st.setdefault("last_run_utc", None)
     return st
@@ -76,6 +77,7 @@ def save_state(state):
     state["scanned_tics"] = state["scanned_tics"][-50000:]
     state["seen_ztf_oids"] = state["seen_ztf_oids"][-5000:]
     state["sent_alert_keys"] = state.get("sent_alert_keys", [])[-10000:]
+    state["recent_anom_btjds"] = state.get("recent_anom_btjds", [])[-200:]
     state["last_run_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     with open(STATE_PATH, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
@@ -384,7 +386,46 @@ def run_archive_sweep(batch_stars: int = 15, ztf_limit: int = 5):
                             _a = max(_anoms, key=lambda x: abs(x.peak_sigma))
                             anom_detected_info = f"{_a.kind} ({_a.peak_sigma:+.1f}σ @ BTJD={_a.peak_time:.2f})"
                             _anom_key = f"anom:{tic_num}:{_a.peak_time:.1f}"
-                            if _anom_key not in sent_alerts:
+                            # ตรวจว่าเป็นแสงสะท้อนระดับกล้อง (Near Data Gap / >500σ / เกิดพร้อมดาวอื่นที่ BTJD เดียวกัน ±1.5 วัน)
+                            _recent_btjds = state.setdefault("recent_anom_btjds", [])
+                            _same_btjd_other = any(
+                                abs(float(x[0]) - float(_a.peak_time)) <= 1.5 and int(x[1]) != int(tic_num)
+                                for x in _recent_btjds
+                                if isinstance(x, (list, tuple)) and len(x) >= 2
+                            )
+                            _recent_btjds.append([round(float(_a.peak_time), 3), int(tic_num)])
+                            if "Near Data Gap" in str(_a.kind):
+                                _sup_reason = "NEAR_DATA_GAP"
+                            elif abs(float(_a.peak_sigma)) > 500.0:
+                                _sup_reason = "EXTREME_SCATTERED_SPIKE"
+                            elif _same_btjd_other:
+                                _sup_reason = "SPACECRAFT_WIDE_BTJD_CLUSTER"
+                            else:
+                                _sup_reason = "NONE"
+
+                            # บันทึกทุก anomaly ลง ledger เสมอ (DISCOVER, never silently skip)
+                            try:
+                                _ledger_rec = {
+                                    "ts_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                    "tic": int(tic_num),
+                                    "star": star,
+                                    "constellation": (profile or {}).get("constellation", "-"),
+                                    "kind": str(_a.kind),
+                                    "peak_sigma": round(float(_a.peak_sigma), 2),
+                                    "duration_pts": int(_a.duration_pts),
+                                    "peak_btjd": round(float(_a.peak_time), 4),
+                                    "tg_sent": (_sup_reason == "NONE" and _anom_key not in sent_alerts),
+                                    "suppress_reason": _sup_reason,
+                                }
+                                with open(os.path.join(BASE_DIR, "anomaly_ledger.jsonl"), "a", encoding="utf-8") as _alf:
+                                    _alf.write(json.dumps(_ledger_rec, ensure_ascii=False) + "\n")
+                            except Exception:
+                                pass
+
+                            if _sup_reason != "NONE":
+                                print(f"  [anomaly ledger-only] {star}: {_sup_reason} (peak={_a.peak_sigma:+.1f}σ @ BTJD={_a.peak_time:.2f})")
+                                save_state(state)
+                            elif _anom_key not in sent_alerts:
                                 _p_img = f'/tmp/anom_{star.replace(" ", "_")}.png'
                                 _win = np.abs(_t_arr - _a.peak_time) <= 0.6
                                 if np.sum(_win) >= 5:
