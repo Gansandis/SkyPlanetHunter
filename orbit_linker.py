@@ -280,37 +280,43 @@ def predict_ephemeris(fit_result, target_mjds):
 
 
 def _skybot_check_fast(ra_deg: float, dec_deg: float, mjd: float, radius_arcsec: float = 30.0):
-    """ตรวจ SkyBoT แบบเร็ว (HTTP ตรง) คืนชื่อวัตถุที่รู้จัก หรือ None ถ้ายังไม่พบใน SkyBoT"""
+    """ตรวจ SkyBoT แบบเร็ว (HTTP ตรง) คืน (status, name): ('KNOWN', name) | ('NONE', None) | ('TIMEOUT_OR_ERR', None)"""
     import requests
-    try:
-        r = requests.get(
-            "https://ssp.imcce.fr/webservices/skybot/api/conesearch.php",
-            params={
-                "-ep": f"{float(mjd) + 2400000.5:.6f}",
-                "-ra": f"{float(ra_deg):.6f}",
-                "-dec": f"{float(dec_deg):.6f}",
-                "-rs": f"{radius_arcsec:.1f}",
-                "-mime": "text",
-                "-output": "object",
-            },
-            timeout=12,
-        )
-        if r.status_code != 200 or "No solar system object" in r.text:
-            return None
-        for ln in r.text.splitlines():
-            ln = ln.strip()
-            if not ln or ln.startswith("#"):
+    params = {
+        "-ep": f"{float(mjd) + 2400000.5:.6f}",
+        "-ra": f"{float(ra_deg):.6f}",
+        "-dec": f"{float(dec_deg):.6f}",
+        "-rs": f"{radius_arcsec:.1f}",
+        "-mime": "text",
+        "-output": "object",
+    }
+    for _attempt in range(2):
+        try:
+            r = requests.get(
+                "https://ssp.imcce.fr/webservices/skybot/api/conesearch.php",
+                params=params,
+                timeout=20,
+            )
+            if r.status_code != 200:
                 continue
-            cols = [c.strip() for c in ln.split("|")]
-            if len(cols) >= 8:
-                try:
-                    if float(cols[7]) <= radius_arcsec:
-                        return f"{cols[0]} {cols[1]}".strip() if cols[0] != "-" else cols[1]
-                except Exception:
+            if "No solar system object" in r.text:
+                return "NONE", None
+            for ln in r.text.splitlines():
+                ln = ln.strip()
+                if not ln or ln.startswith("#"):
                     continue
-    except Exception:
-        pass
-    return None
+                cols = [c.strip() for c in ln.split("|")]
+                if len(cols) >= 8:
+                    try:
+                        if float(cols[7]) <= radius_arcsec:
+                            name = f"{cols[0]} {cols[1]}".strip() if cols[0] != "-" else cols[1]
+                            return "KNOWN", name
+                    except Exception:
+                        continue
+            return "NONE", None
+        except Exception:
+            continue
+    return "TIMEOUT_OR_ERR", None
 
 
 def scan_ztf_moving_candidates(max_objects: int = 12, max_fields: int = 3, include_known: bool = False):
@@ -467,10 +473,13 @@ def scan_ztf_moving_candidates(max_objects: int = 12, max_fields: int = 3, inclu
                 seen_tracklet_keys.add(tkey)
                 used.update(chain)
 
-                # ตรวจ SkyBoT ที่จุดล่าสุดของ tracklet
-                known_name = _skybot_check_fast(obs[-1][1], obs[-1][2], obs[-1][0], radius_arcsec=30.0)
-                if known_name and not include_known:
+                # ตรวจ SkyBoT ที่จุดล่าสุดของ tracklet (แยก TIMEOUT ออกจาก NONE เพื่อไม่ให้แจ้งเตือนหลอกตอน SkyBoT ล่ม)
+                sb_status, known_name = _skybot_check_fast(obs[-1][1], obs[-1][2], obs[-1][0], radius_arcsec=30.0)
+                if sb_status == "KNOWN" and not include_known:
                     print(f"  [Tracklet Known] {oids[0]}.. ({len(obs)} pts, {speed_hr:.1f}\"/hr) -> SkyBoT: {known_name}")
+                    break
+                if sb_status == "TIMEOUT_OR_ERR" and not include_known:
+                    print(f"  [Tracklet SkyBoT Timeout] {oids[0]}.. ({len(obs)} pts, {speed_hr:.1f}\"/hr) -> skip alert (unverified)")
                     break
 
                 try:
@@ -481,7 +490,7 @@ def scan_ztf_moving_candidates(max_objects: int = 12, max_fields: int = 3, inclu
                     discoveries.append({
                         "oid": oids[0],
                         "linked_oids": oids,
-                        "known_skybot": known_name or "NONE",
+                        "known_skybot": known_name if sb_status == "KNOWN" else sb_status,
                         "n_obs": len(obs),
                         "span_days": span_d,
                         "shift_arcsec": shift_arcsec,
